@@ -1,0 +1,17 @@
+{
+  "schema": "haven-frontier-waypoints/1",
+  "coordinateFrame": "threejs-world-metres",
+  "note": "Planning anchors; town cleared upstream in v0.6.181",
+  "waypoints": [
+    {"id": "legacy-moon-mans-rx", "label": "Moon Man's Rx area", "positionM": [-190, 110, -680], "targetM": [-216.6, 90, -715.5]},
+    {"id": "legacy-sanchos-armory", "label": "Sancho's Armory area", "positionM": [-195, 55, -710], "targetM": [-227.1, 35, -742.9]},
+    {"id": "legacy-whizz", "label": "Whizz area", "positionM": [-185, 75, -750], "targetM": [-218.8, 52, -791.8]},
+    {"id": "central-settlement-overview", "label": "Central settlement overview", "positionM": [-217.7, 55, -580.6], "targetM": [-220, 40, -740]},
+    {"id": "sea-dock-neighborhood", "label": "Coastal shipping / sea-dock", "positionM": [180, 230, -920], "targetM": [219.1, 198.8, -967.7]},
+    {"id": "orbital-neighborhood", "label": "Solar commons / orbital", "positionM": [-180, 220, -1250], "targetM": [-240, 180, -1351.6]},
+    {"id": "rail-station-11", "label": "Railway station-11 area", "positionM": [-180, 10, -560], "targetM": [-214.6, -32.4, -609.2]},
+    {"id": "proposed-main-street", "label": "Proposed Main Street axis", "positionM": [-180, 80, -700], "targetM": [-220, 50, -750]},
+    {"id": "proposed-lemmys-approach", "label": "Proposed Lemmy's approach", "positionM": [-200, 60, -850], "targetM": [-230, 40, -900]},
+    {"id": "proposed-station-forecourt", "label": "Proposed station forecourt", "positionM": [-150, 40, -620], "targetM": [-200, 20, -650]}
+  ]
+}
