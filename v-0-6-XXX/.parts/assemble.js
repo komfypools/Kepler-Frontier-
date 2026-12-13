@@ -3,8 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const dir = __dirname;
 const out = path.join(dir, '..', 'KEPLER-REACH_v0.6.193-sanchos.js');
-const files = fs.readdirSync(dir)
-  .filter(f => f.startsWith('KEPLER-REACH_v0.6.193-sanchos.js.part'))
+let files = fs.readdirSync(dir)
+  .filter(f => f.includes('KEPLER-REACH_v0.6.193-sanchos.js.part'))
   .sort();
 if (!files.length) {
   console.error('No part files found in', dir);
