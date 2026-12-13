@@ -1,0 +1,8 @@
+(() => {
+  "use strict";
+
+  // ============================================================
+  // KEPLER REACH 0.6.192
+  // SIZE PROBE - first 2000 chars only in this test call
+  // If this lands, push_files works; full upload is a content-embedding problem
+})();
