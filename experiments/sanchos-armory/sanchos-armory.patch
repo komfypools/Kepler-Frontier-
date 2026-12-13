@@ -1,1 +1,48 @@
-PLACEHOLDER
+--- v-0-6-XXX/KEPLER-REACH_v0.6.192.js	2026-12-13 12:51:46.884428273 +0000
++++ /tmp/KEPLER-REACH_v0.6.193-sanchos.js	2026-12-13 12:55:06.160428273 +0000
+@@ -9,6 +9,7 @@
+   // Renderer: Three.js r160 / WebGL
+   //
+   // FEATURES
++  // - v0.6.193-sanchos: Grok track — rebuild Sancho's Armory as a complete frontier building (interior, roof walk, NPCs, gun wall shop); player can spawn at the porch.
+   // - v0.6.192: Fixes multiline nearby-entity status rendering and clears coordinate-validation errors as inputs are corrected.
+   // - v0.6.192: Prioritizes selectable registered structures, stations, bridges and vehicles over support/collider helper entities.
+   // - v0.6.192: Adds nearby registered-object discovery and selectable stable identities around the inspected coordinate.
+@@ -321,7 +322,7 @@
+   }
+ 
+   const CONFIG = {
+-    version: "0.6.192",
++    version: "0.6.193-sanchos",
+     seed: 847291,
+     threeVersion: "0.160.0",
+ 
+@@ -5532,7 +5533,18 @@
+     if(q.visited&&pos.distanceTo(bartenderNpcRef.getWorldPosition(new THREE.Vector3()))<30){q.complete=true;ranchGame.credits+=75;ranchGame.dialogue="You made it back! Here are your 75 credits.";setStatus("QUEST COMPLETE // +75 CREDITS");if(ranchPanel.style.display!=="none")renderRanchPanel("quests");}
+   }
+   const moonRxShop=[{name:"Personal Jetpack",price:85},{name:"Herbal Speed Tonic",price:20},{name:"Location Beacon",price:30},{name:"Pocket Star Map",price:25}];
+-  const sanchosShop=[{name:"Frontier Sidearm",price:60},{name:"Pulse Carbine",price:110},{name:"Shock Baton",price:35}];
++  const sanchosShop=[
++    {name:"Frontier Sidearm",price:60},
++    {name:"Pulse Carbine",price:110},
++    {name:"Shock Baton",price:35},
++    {name:"Rail-Splitter Rifle",price:160},
++    {name:"Meteor Scattergun",price:145},
++    {name:"Zero-G Revolver",price:95},
++    {name:"Plasma Machete",price:80},
++    {name:"Ion Whip",price:70},
++    {name:"Star Marshal Special",price:220},
++    {name:"Bandolier of Micro-Rockets",price:130}
++  ];
+   function openWhizzDancePanel(){if(!onFoot)return;whizzDancePanel.replaceChildren();const h=document.createElement("h2");h.textContent="WHIZZ'S DANCE HOUSE";h.style.color="#ffd92f";whizzDancePanel.appendChild(h);const p=document.createElement("p");p.textContent="The floor is open! The DJ is spinning interstellar favorites. Watch out for the space chickens and watermelons.";whizzDancePanel.appendChild(p);const b=document.createElement("button");b.textContent="BACK TO THE DANCE FLOOR";Object.assign(b.style,{padding:"11px 14px",marginTop:"8px",background:"#6d477d",color:"#fff0c0",border:"1px solid #ffd92f",borderRadius:"5px",font:"bold 12px monospace"});b.onclick=()=>whizzDancePanel.style.display="none";whizzDancePanel.appendChild(b);whizzDancePanel.style.display="block";}
+   function openShopPanel(kind){
+     if(!onFoot)return;
+@@ -5540,7 +5552,7 @@
+     shopPanel.replaceChildren();
+     const h=document.createElement("h2");h.textContent=title;h.style.color="#ffd92f";shopPanel.appendChild(h);
+     const credits=document.createElement("p");credits.textContent="CREDITS: "+ranchGame.credits;shopPanel.appendChild(credits);
+-    const intro=document.createElement("p");intro.textContent=isRx?"Jetpacks, field remedies and exploration gear.":"Frontier protection and practical hardware.";shopPanel.appendChild(intro);
++    const intro=document.createElement("p");intro.textContent=isRx?"Jetpacks, field remedies and exploration gear.":"Space guns, bounty kit, and frontier hardware. Sancho does not ask questions.";shopPanel.appendChild(intro);
+     for(const item of items){shopPanel.appendChild(ranchBtn("BUY "+item.name+" — "+item.price+" CREDITS",()=>{
+       if(ranchGame.credits<item.price){setStatus("NOT ENOUGH CREDITS",true);return;}
+       ranchGame.credits-=item.price;addRanchItem(item.name);setStatus("PURCHASE COMPLETE // "+item.name+" ADDED TO INVENTORY");openShopPanel(kind);
