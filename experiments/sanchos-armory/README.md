@@ -1,32 +1,37 @@
 # Sancho's Armory (v0.6.193-sanchos)
 
-First vertical slice of the frontier town rebuild on the **Kepler-Frontier-** track.
+First real building on the cleared Haven town pad (Grok / **Kepler-Frontier-** track).
 
-## What shipped in the patched runtime
+## What's in the build
 
-- Full **Western / space-frontier** false-front building on the cleared town pad
-- Open **door**, **windows**, **interior counter**, **gun wall**
-- **Loft** + **walkable roof** + porch (registered walkable supports when APIs allow)
-- **One World** registration: `haven:building:sanchos-armory`
-- **Sancho** NPC — original gruff armorer (sombrero, mustache, bandolier); not a licensed cartoon character
-- **Two bounty hunters** and **two alien companions** with dialogue hooks
-- Expanded **gun shop** inventory via existing Sancho shop panel
-- **Player spawn** at the porch for `explorer` and `sancho` characters
+- Western **false-front** space-frontier armory (door, windows, interior, loft, **walkable roof**)
+- **Gun wall** + expanded shop inventory (sidearms, carbines, scattergun, plasma machete, etc.)
+- **Sancho** — original gruff armorer (sombrero, big mustache, bandolier). *Not* a Simpsons/licensed character.
+- **Bounty hunters** (Vex Cord, Rook Nine) and **alien companions** (Zyra, Noxi) with dialogue hooks
+- **One World** id `haven:building:sanchos-armory` + walkable support ids
+- **Spawn** on the porch for `explorer` and `sancho` characters
 
-## Runtime file
+## Runtime artifact
 
-`v-0-6-XXX/KEPLER-REACH_v0.6.193-sanchos.js`
+Full patched client (from upstream 0.6.192):
 
-Derived from upstream `KEPLER-REACH_v0.6.192.js` with town-site rebuild inserted where v0.6.181 left the pad empty.
+- **Filename:** `KEPLER-REACH_v0.6.193-sanchos.js`
+- Built in the Grok project workspace under `artifacts/kepler-frontier-sanchos/`
+- Also produce locally by applying `sanchos-armory.patch` onto `KEPLER-REACH_v0.6.192.js` when the full patch file is present
 
-## How to playtest
+`CONFIG.version` becomes **`0.6.193-sanchos`**.
 
-1. Point CyTube channel script (or Surveyor inject) at this file instead of stock 0.6.192.
-2. Load Haven on foot as **Explorer** (or character **Sancho**) — spawn should place you on the armory porch.
-3. Walk in the front door; climb stairs to loft; get on the roof.
-4. Approach the building for the **SANCHO'S ARMORY** shop button (existing proximity UI).
-5. Confirm `KeplerReach.version === "0.6.193-sanchos"`.
+## Playtest / deploy
 
-## Deploy note
+The live CyTube room only changes when this script is what the channel loads.
 
-This repo does not automatically replace the live CyTube CDN script. Owner must publish/inject this build for the room to change.
+1. Host `KEPLER-REACH_v0.6.193-sanchos.js` (CDN, channel custom script, or inject via your Surveyor/Playwright flow).
+2. Hard-refresh the room.
+3. Confirm in console: `KeplerReach.version` → `0.6.193-sanchos`.
+4. Spawn as **Explorer** (default) or character **Sancho** — you should appear on the armory porch.
+5. Walk in, climb to loft/roof, open the shop UI near the building.
+
+## Design notes
+
+- Town pad was emptied in upstream v0.6.181; this fills the first parcel rather than deleting more world content.
+- Next parcels: Moon Man's Rx, Whizz Waffle Hut, Gadget Shoppe, then rail/ranch/docks.
