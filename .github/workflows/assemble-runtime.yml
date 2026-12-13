@@ -11,16 +11,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble complete runtime
-        run: node v-0-6-XXX/.parts/assemble.js
-      - name: Commit complete script if changed
+      - name: Assemble complete runtime from parts
+        run: |
+          node v-0-6-XXX/.parts/assemble.js
+          ls -la v-0-6-XXX/*.js || true
+      - name: Commit assembled script if changed
         run: |
           git config user.name "Grok Assembly Bot"
           git config user.email "grok@users.noreply.github.com"
-          git add v-0-6-XXX/KEPLER-REACH_v0.6.193-sanchos.js
+          git add v-0-6-XXX/*.js
           if git diff --staged --quiet; then
             echo "No changes"
           else
-            git commit -m "Assemble complete KEPLER-REACH_v0.6.193-sanchos.js from parts"
+            git commit -m "Assemble complete runtime from parts [skip ci]"
             git push
           fi
