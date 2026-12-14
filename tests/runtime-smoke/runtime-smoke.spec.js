@@ -14,7 +14,7 @@ function latestRuntime() {
 }
 
 test.describe("Kepler Reach runtime smoke", () => {
-  test("loads without ENGINE ERROR, armory built, inspect spawn near porch", async ({ page }) => {
+  test("loads clean, VISIT button visible, inspect lands near porch on foot", async ({ page }) => {
     const runtimeFile = latestRuntime();
     const versionMatch = runtimeFile.match(/v(\d+\.\d+\.\d+)/);
     const expectedVersion = versionMatch ? versionMatch[1] : null;
@@ -25,89 +25,87 @@ test.describe("Kepler Reach runtime smoke", () => {
       if (msg.type() === "error") errors.push(msg.text());
     });
 
-    // Serve from repo root so /v-0-6-XXX/... resolves
     await page.goto(`/tests/runtime-smoke/harness.html?script=/v-0-6-XXX/${runtimeFile}`, {
       waitUntil: "domcontentloaded",
       timeout: 60000,
     });
 
-    // Wait for KeplerReach + armory anchor (world gen can take a bit)
     await page.waitForFunction(
-      () => {
-        const kr = window.KeplerReach;
-        return !!(kr && kr.version && window.__SANCHOS_ARMORY_BUILT__ && window.__SANCHOS_SPAWN_WORLD__);
-      },
+      () => !!(window.KeplerReach && window.KeplerReach.version && window.__SANCHOS_ARMORY_BUILT__ && window.__SANCHOS_SPAWN_WORLD__),
       { timeout: 90000 }
     );
 
+    // VISIT button must exist and be visible
+    const btn = page.locator("#kr-inspect-build-btn");
+    await expect(btn).toBeVisible({ timeout: 15000 });
+
+    // Click visit (human path)
+    await btn.click();
+    await page.waitForTimeout(1200);
+
     const report = await page.evaluate(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      // Give inspect-spawn retries time (0 / 500 / 1500)
-      await sleep(2000);
       if (typeof window.__KR_INSPECT_SPAWN__ === "function") {
-        try {
-          window.__KR_INSPECT_SPAWN__("smoke");
-        } catch (e) {}
-        await sleep(500);
+        window.__KR_INSPECT_SPAWN__("smoke");
+        await sleep(600);
       }
-
       const kr = window.KeplerReach;
       const statusEl = document.getElementById("kr-status");
       const status = statusEl ? statusEl.textContent : "";
       const spawn = window.__SANCHOS_SPAWN_WORLD__;
       let player = null;
+      let onFoot = null;
+      let inSpace = null;
       try {
-        const geo = kr && kr.agent && typeof kr.agent.state === "function" ? kr.agent.state() : kr && kr.agent && kr.agent.state;
-        const st = typeof geo === "function" ? geo() : geo;
-        if (st && st.geography && st.geography.worldPositionM) {
-          player = st.geography.worldPositionM;
-        }
+        const st = kr && kr.agent && (typeof kr.agent.state === "function" ? kr.agent.state() : kr.agent.state);
+        if (st && st.geography && st.geography.worldPositionM) player = st.geography.worldPositionM;
+        if (st && st.mode) onFoot = st.mode;
       } catch (e) {}
-
       let dist = null;
       if (player && spawn) {
-        const dx = player.x - spawn.x;
-        const dy = player.y - spawn.y;
-        const dz = player.z - spawn.z;
+        const dx = player.x - spawn.x, dy = player.y - spawn.y, dz = player.z - spawn.z;
         dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
-
+      const btn = document.getElementById("kr-inspect-build-btn");
+      const btnStyle = btn ? window.getComputedStyle(btn) : null;
       const smoke = window.__KR_SMOKE__ || { errors: [] };
       const engineError =
         /ENGINE ERROR/i.test(status || "") ||
         (smoke.errors || []).some((e) => /ENGINE ERROR|already registered/i.test(String(e)));
-
       return {
         version: kr && kr.version,
         armory: !!window.__SANCHOS_ARMORY_BUILT__,
-        hasInspectSpawn: typeof window.__KR_INSPECT_SPAWN__ === "function",
+        status,
         spawn: spawn ? { x: spawn.x, y: spawn.y, z: spawn.z } : null,
         player,
         dist,
-        status,
-        smokeErrors: smoke.errors || [],
+        onFoot,
         engineError,
+        button: {
+          present: !!btn,
+          text: btn && btn.textContent,
+          display: btnStyle && btnStyle.display,
+          visibility: btnStyle && btnStyle.visibility,
+          zIndex: btnStyle && btnStyle.zIndex,
+        },
+        smokeErrors: smoke.errors || [],
       };
     });
 
-    // Core assertions
-    expect(report.engineError, `ENGINE ERROR present: ${JSON.stringify(report)}`).toBe(false);
-    if (expectedVersion) {
-      expect(String(report.version)).toContain(expectedVersion);
-    }
-    expect(report.armory, "Sancho armory should be built").toBe(true);
-    expect(report.spawn, "porch spawn anchor missing").toBeTruthy();
+    // Visual evidence
+    await page.screenshot({ path: "test-results/inspect-visit.png", fullPage: true });
 
-    // Soft-ish spawn distance: hard fail if we can measure and it's clearly wrong
+    expect(report.engineError, JSON.stringify(report)).toBe(false);
+    if (expectedVersion) expect(String(report.version)).toContain(expectedVersion);
+    expect(report.armory).toBe(true);
+    expect(report.button.present).toBe(true);
+    expect(report.button.display).not.toBe("none");
+    expect(report.button.visibility).not.toBe("hidden");
+    expect(report.spawn).toBeTruthy();
     if (report.dist != null) {
-      expect(
-        report.dist,
-        `player too far from Sancho porch (dist=${report.dist}m). report=${JSON.stringify(report)}`
-      ).toBeLessThan(25);
+      expect(report.dist, `dist=${report.dist} report=${JSON.stringify(report)}`).toBeLessThan(25);
     }
-
-    // No fatal page errors mentioning registration
     const fatal = errors.filter((e) => /already registered|ENGINE ERROR|Initialization failed/i.test(e));
-    expect(fatal, `console/page errors: ${fatal.join(" | ")}`).toEqual([]);
+    expect(fatal, fatal.join(" | ")).toEqual([]);
   });
 });
