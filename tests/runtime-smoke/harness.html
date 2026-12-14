@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Kepler Reach runtime smoke harness</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: #0a1220; color: #cfe8ff; font: 12px/1.4 monospace; }
+    #kr-status { position: fixed; left: 8px; bottom: 8px; z-index: 9; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <div id="kr-status">HARNESS READY</div>
+  <script>
+    // Minimal CyTube-ish stubs some runtimes probe
+    window.CLIENT = window.CLIENT || { rank: 2, name: "smoke-bot" };
+    window.CHANNEL = window.CHANNEL || { name: "KFR" };
+    window.__KR_SMOKE__ = { startedAt: Date.now(), errors: [], logs: [] };
+    const origError = console.error.bind(console);
+    console.error = function () {
+      try {
+        const msg = Array.prototype.slice.call(arguments).map(String).join(" ");
+        window.__KR_SMOKE__.errors.push(msg);
+      } catch (e) {}
+      return origError.apply(console, arguments);
+    };
+    // Load runtime from ?script=
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const src = params.get("script") || "/v-0-6-XXX/KEPLER-REACH_v0.6.195.js";
+      const s = document.createElement("script");
+      s.src = src;
+      s.onerror = function () {
+        document.getElementById("kr-status").textContent = "SCRIPT LOAD FAILED: " + src;
+        window.__KR_SMOKE__.errors.push("SCRIPT_LOAD_FAILED " + src);
+      };
+      s.onload = function () {
+        window.__KR_SMOKE__.scriptLoaded = src;
+      };
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

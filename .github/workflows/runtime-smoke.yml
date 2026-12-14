@@ -1,0 +1,53 @@
+name: Runtime smoke
+
+on:
+  push:
+    paths:
+      - "v-0-6-XXX/KEPLER-REACH_v*.js"
+      - "tests/runtime-smoke/**"
+      - ".github/workflows/runtime-smoke.yml"
+  pull_request:
+    paths:
+      - "v-0-6-XXX/KEPLER-REACH_v*.js"
+      - "tests/runtime-smoke/**"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Playwright
+        working-directory: tests/runtime-smoke
+        run: |
+          npm init -y
+          npm install --no-save @playwright/test@1.49.1 serve@14
+          npx playwright install --with-deps chromium
+
+      - name: Resolve runtime under test
+        id: runtime
+        run: |
+          FILE=$(ls v-0-6-XXX/KEPLER-REACH_v*.js | sort | tail -n 1)
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "Using $FILE"
+          wc -c "$FILE"
+
+      - name: Run smoke tests
+        working-directory: tests/runtime-smoke
+        run: npx playwright test --config=playwright.config.js
+
+      - name: Upload report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-smoke-report
+          path: tests/runtime-smoke/playwright-report
+          if-no-files-found: ignore
