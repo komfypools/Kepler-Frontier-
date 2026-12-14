@@ -15,10 +15,14 @@ on:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # SHA-256 object-format repos: fetch branch tip instead of opaque commit OID
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          fetch-depth: 1
 
       - name: Setup Node
         uses: actions/setup-node@v4
