@@ -1,6 +1,11 @@
 (() => {
   const BASE = "https://cdn.jsdelivr.net/gh/komfypools/Kepler-Frontier-@main/v-0-6-XXX/.parts/";
-  const PARTS = ["KEPLER-REACH_v0.6.202.js.part00", "KEPLER-REACH_v0.6.202.js.part01"];
+  const PARTS = [
+    "KEPLER-REACH_v0.6.202.js.part00",
+    "KEPLER-REACH_v0.6.202.js.part01",
+    "KEPLER-REACH_v0.6.202.js.part02",
+    "KEPLER-REACH_v0.6.202.js.part03"
+  ];
   Promise.all(PARTS.map(p => fetch(BASE + p).then(r => {
     if (!r.ok) throw new Error("part fetch " + p + " " + r.status);
     return r.text();
