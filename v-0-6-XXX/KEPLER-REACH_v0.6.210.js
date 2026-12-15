@@ -9864,7 +9864,8 @@ const HAVEN_DEM_EMBED = {
     }
 
     // Spawn anchor — porch front (LOCAL to armoryRoot so it tracks planet rotation)
-    const sanchosSpawnLocal = armoryRoot.userData.krSpawnLocal.clone();
+    sanchosSpawnLocal.copy(armoryRoot.userData.krSpawnLocal); // refresh from spec
+    //
     window.__SANCHOS_SPAWN_LOCAL__ = sanchosSpawnLocal.clone();
     window.__SANCHOS_ARMORY_REF__ = armoryRoot;
     function refreshSanchosSpawnWorld() {
