@@ -1,0 +1,33 @@
+{
+  "schema": "swfa-building/1",
+  "id": "blackholes-gas-mart",
+  "pattern": "false-front-mixed-use",
+  "program": "gas-station-roadhouse",
+  "title": "BlackHole's Gas-Mart",
+  "sign": { "text": "BlackHole's Gas-Mart", "style": "neon-magenta-cyan" },
+  "metrics": { "doorW": 1.6, "doorH": 2.8, "wallT": 0.35, "storeyH": 4.0, "aisleMin": 2.5 },
+  "footprint": { "width": 16.0, "shopDepth": 12.0, "backDepth": 8.0 },
+  "graph": {
+    "nodes": [
+      { "id": "forecourt", "type": "exterior" },
+      { "id": "shop", "type": "shop", "area": 160 },
+      { "id": "backroom", "type": "storage", "area": 50 },
+      { "id": "restroom", "type": "wet-room", "area": 12 }
+    ],
+    "edges": [
+      { "a": "forecourt", "b": "shop", "opening": "door", "role": "front" },
+      { "a": "shop", "b": "backroom", "opening": "door", "role": "internal" },
+      { "a": "shop", "b": "restroom", "opening": "door", "role": "internal" }
+    ]
+  },
+  "features": { "pumps": 4, "spaceSeahorses": true, "wagon": { "type": "olde-tyme-space-wagon", "team": 4 } },
+  "npcs": [
+    { "id": "cashier", "name": "Ravi Chandra", "role": "cashier" },
+    { "id": "dancer-1", "name": "Sita Star", "role": "dancer" },
+    { "id": "dancer-2", "name": "Priya Nova", "role": "dancer" },
+    { "id": "truck-driver", "name": "Big Karan", "role": "truck-driver" },
+    { "id": "rider-1", "name": "Colt Reef", "role": "seahorse-rider" },
+    { "id": "rider-2", "name": "Juno Drift", "role": "seahorse-rider" }
+  ],
+  "spawnLocal": { "x": 0, "y": 0.4, "z": 14 }
+}

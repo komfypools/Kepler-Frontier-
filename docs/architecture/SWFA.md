@@ -78,3 +78,11 @@ Required ideas:
 ## Golden instance
 
 - `buildings/sanchos-armory.json` — Sancho’s Armory (shop + kitchen + bedroom + wet + loft)
+
+## Added compounds (v0.6.211)
+
+### BlackHole's Gas-Mart (`buildings/blackholes-gas-mart.json`)
+Forecourt pumps, neon sign, space seahorses, space wagon team, cashier + dancers + driver NPCs.
+
+### Moon Mans Rx Gadgets and Ice (`buildings/moon-mans-rx.json`)
+Ice-block + sheet-metal shop, fence, bathroom, detached dungeon with bounty prisoners; Moon Man pig-humanoid proprietor.

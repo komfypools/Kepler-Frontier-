@@ -1,0 +1,31 @@
+{
+  "schema": "swfa-building/1",
+  "id": "moon-mans-rx",
+  "pattern": "false-front-mixed-use",
+  "program": "gadget-shop-compound",
+  "title": "Moon Mans Rx Gadgets and Ice",
+  "materials": { "primary": "ice-block", "secondary": "sheet-metal", "palette": "blue-ice" },
+  "metrics": { "doorW": 1.6, "doorH": 2.8, "wallT": 0.4, "storeyH": 4.2, "aisleMin": 2.5 },
+  "footprint": { "width": 18.0, "shopDepth": 14.0, "bathDepth": 5.0 },
+  "graph": {
+    "nodes": [
+      { "id": "yard", "type": "exterior" },
+      { "id": "shop", "type": "shop", "area": 220 },
+      { "id": "bathroom", "type": "wet-room", "area": 16 },
+      { "id": "dungeon", "type": "dungeon", "area": 80 }
+    ],
+    "edges": [
+      { "a": "yard", "b": "shop", "opening": "door", "role": "front" },
+      { "a": "shop", "b": "bathroom", "opening": "door", "role": "internal" },
+      { "a": "yard", "b": "dungeon", "opening": "door", "role": "front" }
+    ]
+  },
+  "features": { "fence": true, "detachedDungeon": true },
+  "npcs": [
+    { "id": "moon-man", "name": "Moon Man", "role": "proprietor", "details": ["tusks", "fanny-pack", "wife-beater"] },
+    { "id": "prisoner-1", "name": "Chain Vale", "role": "bounty-prisoner" },
+    { "id": "prisoner-2", "name": "Rust Kade", "role": "bounty-prisoner" },
+    { "id": "prisoner-3", "name": "Nix Hollow", "role": "bounty-prisoner" }
+  ],
+  "spawnLocal": { "x": 0, "y": 0.4, "z": 16 }
+}
