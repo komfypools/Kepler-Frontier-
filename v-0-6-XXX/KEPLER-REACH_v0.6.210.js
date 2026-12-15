@@ -9,7 +9,7 @@
   // Renderer: Three.js r160 / WebGL
   //
   // FEATURES
-  // - v0.6.210: SWFA buildFromSpec — Sancho from BuildingSpec JSON (graph + metrics + dress); validators.
+  // - v0.6.210: SWFA buildFromSpec — Sancho from BuildingSpec JSON; validators; loft edge in graph.
   // - v0.6.209: Shop layout — clear center path to rear doorway; counter + gun wall on left as you enter.
   // - v0.6.208: Sancho ground-up rebuild — game-scale doors (1.6×2.8), 2× shop, enfilade connected rooms, better NPC proportions.
   // - v0.6.207: Space Western Frontier Architecture — standard doors, non-z-fighting walls, shop-front + rear quarters pattern (reusable).
@@ -9516,6 +9516,12 @@ const HAVEN_DEM_EMBED = {
         "b": "exterior_back",
         "opening": "door",
         "role": "back"
+      },
+      {
+        "a": "shop",
+        "b": "loft",
+        "opening": "door",
+        "role": "internal"
       }
     ]
   },

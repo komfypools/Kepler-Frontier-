@@ -82,6 +82,12 @@
         "b": "exterior_back",
         "opening": "door",
         "role": "back"
+      },
+      {
+        "a": "shop",
+        "b": "loft",
+        "opening": "door",
+        "role": "internal"
       }
     ]
   },
