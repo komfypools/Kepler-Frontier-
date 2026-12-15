@@ -1,0 +1,102 @@
+{
+  "schema": "swfa-building/1",
+  "id": "sanchos-armory",
+  "pattern": "false-front-mixed-use",
+  "program": "weapons-shop-residence",
+  "metrics": {
+    "doorW": 1.6,
+    "doorH": 2.8,
+    "wallT": 0.35,
+    "storeyH": 4.0,
+    "aisleMin": 2.5
+  },
+  "footprint": {
+    "width": 18.0,
+    "shopDepth": 16.0,
+    "kitchenDepth": 10.0,
+    "bedroomDepth": 10.0
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "porch",
+        "type": "porch"
+      },
+      {
+        "id": "shop",
+        "type": "shop",
+        "area": 288
+      },
+      {
+        "id": "kitchen",
+        "type": "kitchen",
+        "area": 180
+      },
+      {
+        "id": "bedroom",
+        "type": "bedroom",
+        "area": 180
+      },
+      {
+        "id": "wet",
+        "type": "wet-room",
+        "area": 12
+      },
+      {
+        "id": "loft",
+        "type": "loft",
+        "area": 100
+      },
+      {
+        "id": "exterior_back",
+        "type": "exterior"
+      }
+    ],
+    "edges": [
+      {
+        "a": "porch",
+        "b": "shop",
+        "opening": "door",
+        "role": "front"
+      },
+      {
+        "a": "shop",
+        "b": "kitchen",
+        "opening": "door",
+        "role": "internal"
+      },
+      {
+        "a": "kitchen",
+        "b": "bedroom",
+        "opening": "door",
+        "role": "internal"
+      },
+      {
+        "a": "bedroom",
+        "b": "wet",
+        "opening": "door",
+        "role": "internal"
+      },
+      {
+        "a": "bedroom",
+        "b": "exterior_back",
+        "opening": "door",
+        "role": "back"
+      }
+    ]
+  },
+  "dress": {
+    "shop": {
+      "counter": "entry-left",
+      "gunDisplay": "entry-left",
+      "aisle": "center-open-to-rear"
+    }
+  },
+  "spawnLocal": {
+    "x": 0,
+    "y": 0.4,
+    "z": 19.5
+  },
+  "npcs": true,
+  "loft": true
+}

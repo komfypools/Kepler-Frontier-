@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/komfypools/Kepler-Frontier-/schemas/swfa-building.schema.json",
+  "title": "SWFA BuildingSpec",
+  "type": "object",
+  "required": ["schema", "id", "pattern", "graph"],
+  "properties": {
+    "schema": { "const": "swfa-building/1" },
+    "id": { "type": "string" },
+    "pattern": {
+      "type": "string",
+      "enum": ["false-front-mixed-use", "saloon", "bunkhouse", "general-store"]
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "doorW": { "type": "number", "minimum": 1.2 },
+        "doorH": { "type": "number", "minimum": 2.2 },
+        "wallT": { "type": "number", "minimum": 0.1 },
+        "storeyH": { "type": "number", "minimum": 2.5 },
+        "aisleMin": { "type": "number", "minimum": 1.5 }
+      }
+    },
+    "footprint": {
+      "type": "object",
+      "properties": {
+        "width": { "type": "number" },
+        "shopDepth": { "type": "number" },
+        "kitchenDepth": { "type": "number" },
+        "bedroomDepth": { "type": "number" }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "type"],
+            "properties": {
+              "id": { "type": "string" },
+              "type": { "type": "string" },
+              "area": { "type": "number" }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["a", "b", "opening"],
+            "properties": {
+              "a": { "type": "string" },
+              "b": { "type": "string" },
+              "opening": { "enum": ["door", "none"] },
+              "role": { "enum": ["front", "back", "internal"] }
+            }
+          }
+        }
+      }
+    },
+    "dress": { "type": "object" },
+    "spawnLocal": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    }
+  }
+}
