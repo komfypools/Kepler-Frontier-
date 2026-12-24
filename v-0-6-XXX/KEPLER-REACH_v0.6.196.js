@@ -2,15 +2,18 @@
   "use strict";
 
   // ============================================================
-  // KEPLER REACH 0.6.192
+  // KEPLER REACH 0.6.196
   // Procedural 3D Universe for CyTube
   //
   // Author: Elwood Edwards
   // Renderer: Three.js r160 / WebGL
   //
   // FEATURES
-  // - v0.6.196: Port idempotent world-registry (no ENGINE ERROR on Sancho double-register); keep inspect spawn from 195.
-  // - v0.6.196: Grok track — rebuild Sancho's Armory as a complete frontier building (interior, roof walk, NPCs, gun wall shop); player can spawn at the porch.
+  // - v0.6.196: Adds Frostpeak (big snow mountain the train climbs, summit village, Starlight Castle with princesses, yetis and snow aliens), Dustwater adobe town on the eastern mesa, a wagon sea road with driveable wagons and wagoneers, a roaming two-headed dragon-lizard that burninates towns and can be tamed and ridden, touch-first weapon menu and ride controls, quest ledger, caboose and train HUD/smoke, geometry merging and horizon culling for performance, and a crash-proof rail install with on-screen alerts.
+  // - v0.6.195: Adds rideable horses at the town and every station (M mount, C call, Shift gallop, tie up outside buildings) and the Six-Shooter sidearm whose shots harvest, survey, light flares and call horses (Z cycles mode, X fires).
+  // - v0.6.195: Rebuilds the equatorial rail: continuous grade-limited track profile (max 6 %, was up to 640 %), land viaducts with piers, dense instanced ties, a depot deck with a complete building at each station, bridge piers that follow the graded height.
+  // - v0.6.194: Rebuilds the Haven town from scratch as a deck town on piles flush with the Station 0 platform: rail-aligned street grid, eight complete enterable buildings (stairs, doors, windows, standable roofs), skyport apron with three pads and terminal, harbor stairs and pier; replaces the sunken landing site; Station 0 gets a conformal platform on the town side; spawns placed on the deck.
+  // - v0.6.193: Preserves explicit logical parentage separately from render parentage in One World snapshots.
   // - v0.6.192: Fixes multiline nearby-entity status rendering and clears coordinate-validation errors as inputs are corrected.
   // - v0.6.192: Prioritizes selectable registered structures, stations, bridges and vehicles over support/collider helper entities.
   // - v0.6.192: Adds nearby registered-object discovery and selectable stable identities around the inspected coordinate.
@@ -399,6 +402,748 @@
     if ([v.x,v.y,v.z].every(Number.isFinite)) return [v.x,v.y,v.z];
     return null;
   }
+  // Browser-native copy of the canonical M3 semantic feature contract.
+const BROWSER_FEATURE_ID_PATTERN = /^[a-z0-9][a-z0-9._:-]{2,159}$/;
+const BROWSER_FEATURE_ROOT_KINDS = new Set(["body"]);
+const BROWSER_FEATURE_KINDS = new Set(["body","region","district","parcel","building","room","road","railway","station","bridge","port","dock","platform","vehicle","facility","terrain-feature","resource","flora","fauna","prop","interactable","other"]);
+const BROWSER_FEATURE_FRAMES = new Set(["body-local","local-enu","object-local","world"]);
+const BROWSER_FEATURE_STATES = new Set(["defined","building","active","failed","retiring","retired"]);
+const BROWSER_FEATURE_REMOVAL_POLICIES = new Set(["cascade","reject-if-children","reparent"]);
+const BROWSER_FEATURE_PHYSICAL_ROLES = ["collision","support","navigation","interactions"];
+
+function browserFeatureIssue(pathname, ruleId, message) {
+  return { path: pathname, ruleId, severity: "error", message };
+}
+function browserFeatureIsRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function browserFeatureFiniteVector(value, length) {
+  return Array.isArray(value) && value.length === length && value.every(Number.isFinite);
+}
+function browserFeatureQuaternionIsNormalized(value, tolerance = 1e-6) {
+  return browserFeatureFiniteVector(value, 4) && Math.abs(Math.hypot(...value) - 1) <= tolerance;
+}
+function validateBrowserWorldFeature(feature, index = 0) {
+  const errors = [];
+  const at = (p) => "features[" + index + "]" + (p ? "." + p : "");
+  if (!browserFeatureIsRecord(feature)) return [browserFeatureIssue(at(""), "FEATURE_OBJECT", "Feature must be a JSON object.")];
+  const required = ["schema","id","name","kind","version","parentId","bodyId","coordinateFrame","units","transform","bounds","physical","lifecycle"];
+  const allowed = new Set([...required,"template","seed","metadata","surveyOrigin"]);
+  for (const key of required) if (!Object.prototype.hasOwnProperty.call(feature, key)) errors.push(browserFeatureIssue(at(key), "REQUIRED_FIELD", "Required field is missing."));
+  for (const key of Object.keys(feature)) if (!allowed.has(key)) errors.push(browserFeatureIssue(at(key), "UNKNOWN_FIELD", "Field is not allowed by the v1 feature contract."));
+  if (feature.schema !== "kepler-world-feature/1") errors.push(browserFeatureIssue(at("schema"), "SCHEMA_VERSION", "Expected kepler-world-feature/1."));
+  if (feature.template !== undefined && (typeof feature.template !== "string" || !feature.template.trim())) errors.push(browserFeatureIssue(at("template"), "TEMPLATE_STRING", "template must be a non-empty string."));
+  if (feature.seed !== undefined && !Number.isInteger(feature.seed)) errors.push(browserFeatureIssue(at("seed"), "SEED_INTEGER", "seed must be an integer."));
+  if (feature.metadata !== undefined && !browserFeatureIsRecord(feature.metadata)) errors.push(browserFeatureIssue(at("metadata"), "METADATA_OBJECT", "metadata must be an object."));
+  if (typeof feature.id !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(feature.id)) errors.push(browserFeatureIssue(at("id"), "STABLE_ID_FORMAT", "ID must be 3–160 lowercase letters, digits, dots, underscores, colons or hyphens."));
+  if (typeof feature.name !== "string" || !feature.name.trim() || feature.name.length > 160) errors.push(browserFeatureIssue(at("name"), "NAME_REQUIRED", "Name must be a non-empty string of at most 160 characters."));
+  if (!BROWSER_FEATURE_KINDS.has(feature.kind)) errors.push(browserFeatureIssue(at("kind"), "KIND_ALLOWED", "Feature kind is not in the canonical kind set."));
+  if (!Number.isInteger(feature.version) || feature.version < 1) errors.push(browserFeatureIssue(at("version"), "VERSION_POSITIVE_INTEGER", "Version must be a positive integer."));
+  if (feature.parentId !== null && (typeof feature.parentId !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(feature.parentId))) errors.push(browserFeatureIssue(at("parentId"), "PARENT_ID_FORMAT", "parentId must be null or a valid stable ID."));
+  if (!["haven","luna"].includes(feature.bodyId)) errors.push(browserFeatureIssue(at("bodyId"), "BODY_ID_ALLOWED", "bodyId must be haven or luna."));
+  if (feature.coordinateFrame !== undefined && !BROWSER_FEATURE_FRAMES.has(feature.coordinateFrame)) errors.push(browserFeatureIssue(at("coordinateFrame"), "FRAME_ALLOWED", "Unsupported coordinateFrame."));
+  if (feature.units !== undefined && feature.units !== "m") errors.push(browserFeatureIssue(at("units"), "UNITS_METERS", "Feature units must be meters (m)."));
+  if (feature.coordinateFrame === "local-enu") {
+    if (!browserFeatureIsRecord(feature.surveyOrigin)) errors.push(browserFeatureIssue(at("surveyOrigin"), "SURVEY_ORIGIN_REQUIRED", "local-enu features require an immutable surveyOrigin reference."));
+    else {
+      for (const key of ["originId","version"]) if (!Object.prototype.hasOwnProperty.call(feature.surveyOrigin,key)) errors.push(browserFeatureIssue(at("surveyOrigin." + key), "REQUIRED_FIELD", "Required survey-origin field is missing."));
+      for (const key of Object.keys(feature.surveyOrigin)) if (!["originId","version"].includes(key)) errors.push(browserFeatureIssue(at("surveyOrigin." + key), "UNKNOWN_FIELD", "Unknown survey-origin field."));
+      if (typeof feature.surveyOrigin.originId !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(feature.surveyOrigin.originId)) errors.push(browserFeatureIssue(at("surveyOrigin.originId"), "SURVEY_ORIGIN_ID", "surveyOrigin.originId must be a valid stable ID."));
+      if (!Number.isInteger(feature.surveyOrigin.version) || feature.surveyOrigin.version < 1) errors.push(browserFeatureIssue(at("surveyOrigin.version"), "SURVEY_ORIGIN_VERSION", "surveyOrigin.version must be a positive integer."));
+    }
+  } else if (feature.surveyOrigin !== undefined) errors.push(browserFeatureIssue(at("surveyOrigin"), "SURVEY_ORIGIN_FRAME", "surveyOrigin is only valid when coordinateFrame is local-enu."));
+
+  const transform = feature.transform;
+  if (!browserFeatureIsRecord(transform)) errors.push(browserFeatureIssue(at("transform"), "TRANSFORM_OBJECT", "transform must be an object."));
+  else {
+    for (const key of ["frame","positionM","rotationQuaternion","scale"]) if (!Object.prototype.hasOwnProperty.call(transform,key)) errors.push(browserFeatureIssue(at("transform." + key), "REQUIRED_FIELD", "Required transform field is missing."));
+    for (const key of Object.keys(transform)) if (!["frame","positionM","rotationQuaternion","scale"].includes(key)) errors.push(browserFeatureIssue(at("transform." + key), "UNKNOWN_FIELD", "Unknown transform field."));
+    if (!BROWSER_FEATURE_FRAMES.has(transform.frame)) errors.push(browserFeatureIssue(at("transform.frame"), "TRANSFORM_FRAME", "Unsupported transform frame."));
+    if (feature.coordinateFrame !== undefined && transform.frame !== feature.coordinateFrame) errors.push(browserFeatureIssue(at("transform.frame"), "FRAME_MISMATCH", "coordinateFrame and transform.frame must match."));
+    if (!browserFeatureFiniteVector(transform.positionM, 3)) errors.push(browserFeatureIssue(at("transform.positionM"), "FINITE_POSITION", "positionM must contain exactly three finite numbers."));
+    if (!browserFeatureQuaternionIsNormalized(transform.rotationQuaternion)) errors.push(browserFeatureIssue(at("transform.rotationQuaternion"), "NORMALIZED_QUATERNION", "rotationQuaternion must contain four finite values with unit length (tolerance 1e-6)."));
+    if (!browserFeatureFiniteVector(transform.scale, 3) || transform.scale.some((n) => n <= 0)) errors.push(browserFeatureIssue(at("transform.scale"), "POSITIVE_SCALE", "scale must contain exactly three finite positive numbers."));
+  }
+
+  const bounds = feature.bounds;
+  if (!browserFeatureIsRecord(bounds)) errors.push(browserFeatureIssue(at("bounds"), "BOUNDS_OBJECT", "bounds must be an object."));
+  else {
+    for (const key of ["frame","aabb"]) if (!Object.prototype.hasOwnProperty.call(bounds,key)) errors.push(browserFeatureIssue(at("bounds." + key), "REQUIRED_FIELD", "Required bounds field is missing."));
+    for (const key of Object.keys(bounds)) if (!["frame","aabb","obb"].includes(key)) errors.push(browserFeatureIssue(at("bounds." + key), "UNKNOWN_FIELD", "Unknown bounds field."));
+    if (!BROWSER_FEATURE_FRAMES.has(bounds.frame)) errors.push(browserFeatureIssue(at("bounds.frame"), "BOUNDS_FRAME", "Unsupported bounds frame."));
+    if (transform && bounds.frame !== transform.frame) errors.push(browserFeatureIssue(at("bounds.frame"), "BOUNDS_FRAME_MISMATCH", "bounds.frame must match transform.frame."));
+    const aabb = bounds.aabb;
+    if (!browserFeatureIsRecord(aabb) || !Object.prototype.hasOwnProperty.call(aabb,"min") || !Object.prototype.hasOwnProperty.call(aabb,"max") || Object.keys(aabb).some((key) => !["min","max"].includes(key)) || !browserFeatureFiniteVector(aabb.min, 3) || !browserFeatureFiniteVector(aabb.max, 3)) errors.push(browserFeatureIssue(at("bounds.aabb"), "FINITE_AABB", "AABB must contain only min and max, each with exactly three finite numbers."));
+    else if (aabb.min.some((n, i) => n > aabb.max[i])) errors.push(browserFeatureIssue(at("bounds.aabb"), "ORDERED_AABB", "Every AABB minimum must be less than or equal to its maximum."));
+    if (bounds.obb !== undefined && bounds.obb !== null) {
+      const obb = bounds.obb;
+      if (!browserFeatureIsRecord(obb) || Object.keys(obb).some((key) => !["centerM","halfExtentsM","rotationQuaternion"].includes(key)) || !["centerM","halfExtentsM","rotationQuaternion"].every((key) => Object.prototype.hasOwnProperty.call(obb,key)) || !browserFeatureFiniteVector(obb.centerM, 3) || !browserFeatureFiniteVector(obb.halfExtentsM, 3) || obb.halfExtentsM.some((n) => n <= 0) || !browserFeatureQuaternionIsNormalized(obb.rotationQuaternion)) errors.push(browserFeatureIssue(at("bounds.obb"), "VALID_OBB", "OBB requires finite center, positive finite half-extents and a normalized quaternion."));
+    }
+  }
+
+  if (!browserFeatureIsRecord(feature.physical)) errors.push(browserFeatureIssue(at("physical"), "PHYSICAL_OBJECT", "physical must be an object."));
+  else {
+    for (const key of BROWSER_FEATURE_PHYSICAL_ROLES) if (!Object.prototype.hasOwnProperty.call(feature.physical,key)) errors.push(browserFeatureIssue(at("physical." + key), "REQUIRED_FIELD", "Required physical role list is missing."));
+    for (const key of Object.keys(feature.physical)) if (!BROWSER_FEATURE_PHYSICAL_ROLES.includes(key)) errors.push(browserFeatureIssue(at("physical." + key), "UNKNOWN_FIELD", "Unknown physical role list."));
+    for (const roleName of BROWSER_FEATURE_PHYSICAL_ROLES) {
+      const list = feature.physical[roleName];
+      if (!Array.isArray(list)) { errors.push(browserFeatureIssue(at("physical." + roleName), "ROLE_LIST", "Physical role must be an array.")); continue; }
+      list.forEach((component, componentIndex) => {
+        const p = at("physical." + roleName + "[" + componentIndex + "]");
+        if (!browserFeatureIsRecord(component)) { errors.push(browserFeatureIssue(p, "COMPONENT_OBJECT", "Physical component must be an object.")); return; }
+        for (const key of ["id","role","ownerId"]) if (!Object.prototype.hasOwnProperty.call(component,key)) errors.push(browserFeatureIssue(p + "." + key, "REQUIRED_FIELD", "Required component field is missing."));
+        for (const key of Object.keys(component)) if (!["id","role","ownerId","required"].includes(key)) errors.push(browserFeatureIssue(p + "." + key, "UNKNOWN_FIELD", "Unknown component field."));
+        if (typeof component.id !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(component.id)) errors.push(browserFeatureIssue(p + ".id", "COMPONENT_ID_FORMAT", "Component ID must be a valid stable ID."));
+        if (typeof component.role !== "string" || !component.role.trim()) errors.push(browserFeatureIssue(p + ".role", "COMPONENT_ROLE", "Component role must be a non-empty string."));
+        if (typeof component.ownerId !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(component.ownerId)) errors.push(browserFeatureIssue(p + ".ownerId", "COMPONENT_OWNER_ID", "ownerId must be a valid feature ID."));
+        if (component.required !== undefined && typeof component.required !== "boolean") errors.push(browserFeatureIssue(p + ".required", "COMPONENT_REQUIRED_BOOLEAN", "required must be boolean when supplied."));
+      });
+    }
+  }
+
+  if (!browserFeatureIsRecord(feature.lifecycle)) errors.push(browserFeatureIssue(at("lifecycle"), "LIFECYCLE_OBJECT", "lifecycle must be an object."));
+  else {
+    for (const key of ["state","removalPolicy"]) if (!Object.prototype.hasOwnProperty.call(feature.lifecycle,key)) errors.push(browserFeatureIssue(at("lifecycle." + key), "REQUIRED_FIELD", "Required lifecycle field is missing."));
+    for (const key of Object.keys(feature.lifecycle)) if (!["state","removalPolicy","transactionId"].includes(key)) errors.push(browserFeatureIssue(at("lifecycle." + key), "UNKNOWN_FIELD", "Unknown lifecycle field."));
+    if (!BROWSER_FEATURE_STATES.has(feature.lifecycle.state)) errors.push(browserFeatureIssue(at("lifecycle.state"), "LIFECYCLE_STATE", "Unsupported lifecycle state."));
+    if (!BROWSER_FEATURE_REMOVAL_POLICIES.has(feature.lifecycle.removalPolicy)) errors.push(browserFeatureIssue(at("lifecycle.removalPolicy"), "REMOVAL_POLICY", "Unsupported removal policy."));
+    if (feature.lifecycle.transactionId !== undefined && (typeof feature.lifecycle.transactionId !== "string" || !feature.lifecycle.transactionId.trim())) errors.push(browserFeatureIssue(at("lifecycle.transactionId"), "TRANSACTION_ID", "transactionId must be a non-empty string."));
+  }
+  return errors;
+}
+
+function validateBrowserWorldFeatureCatalog(features) {
+  const errors = [];
+  if (!Array.isArray(features)) return { valid: false, errors: [browserFeatureIssue("features", "CATALOG_ARRAY", "Catalog must be an array of feature definitions.")], featureCount: 0 };
+  const byId = new Map();
+  const componentIds = new Map();
+  features.forEach((feature, index) => {
+    errors.push(...validateBrowserWorldFeature(feature, index));
+    if (!browserFeatureIsRecord(feature) || typeof feature.id !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(feature.id)) return;
+    if (byId.has(feature.id)) errors.push(browserFeatureIssue("features[" + index + "].id", "DUPLICATE_FEATURE_ID", "Feature ID duplicates features[" + byId.get(feature.id) + "]."));
+    else byId.set(feature.id, index);
+    if (browserFeatureIsRecord(feature.physical)) for (const roleName of BROWSER_FEATURE_PHYSICAL_ROLES) {
+      if (!Array.isArray(feature.physical[roleName])) continue;
+      feature.physical[roleName].forEach((component, componentIndex) => {
+        if (!browserFeatureIsRecord(component) || typeof component.id !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(component.id)) return;
+        const prior = componentIds.get(component.id);
+        if (prior) errors.push(browserFeatureIssue("features[" + index + "].physical." + roleName + "[" + componentIndex + "].id", "DUPLICATE_COMPONENT_ID", "Component ID is already used at " + prior + "."));
+        else componentIds.set(component.id, "features[" + index + "].physical." + roleName + "[" + componentIndex + "]");
+      });
+    }
+  });
+
+  const parentEdges = new Map();
+  const rootsByBody = new Map();
+  const representedBodies = new Set(features.filter((feature) => browserFeatureIsRecord(feature) && ["haven","luna"].includes(feature.bodyId)).map((feature) => feature.bodyId));
+  features.forEach((feature, index) => {
+    if (!browserFeatureIsRecord(feature) || typeof feature.id !== "string" || !BROWSER_FEATURE_ID_PATTERN.test(feature.id)) return;
+    const p = "features[" + index + "]";
+    if (feature.parentId === null) {
+      if (!BROWSER_FEATURE_ROOT_KINDS.has(feature.kind)) errors.push(browserFeatureIssue(p + ".parentId", "ROOT_KIND", "Only an approved body root may have a null parentId."));
+      if (["haven","luna"].includes(feature.bodyId)) {
+        if (rootsByBody.has(feature.bodyId)) errors.push(browserFeatureIssue(p + ".parentId", "DUPLICATE_BODY_ROOT", "Body has more than one root feature."));
+        else rootsByBody.set(feature.bodyId, feature.id);
+      }
+    } else {
+      if (feature.kind === "body") errors.push(browserFeatureIssue(p + ".parentId", "BODY_PARENT", "A body root cannot have a parent."));
+      if (feature.parentId === feature.id) errors.push(browserFeatureIssue(p + ".parentId", "SELF_PARENT", "A feature cannot be its own parent."));
+      const parentIndex = byId.get(feature.parentId);
+      if (parentIndex === undefined) errors.push(browserFeatureIssue(p + ".parentId", "MISSING_PARENT", "Parent feature does not exist in this catalog."));
+      else {
+        const parent = features[parentIndex];
+        if (browserFeatureIsRecord(parent) && parent.bodyId !== feature.bodyId) errors.push(browserFeatureIssue(p + ".parentId", "CROSS_BODY_PARENT", "Parent and child must belong to the same body."));
+      }
+      parentEdges.set(feature.id, feature.parentId);
+    }
+    if (browserFeatureIsRecord(feature.physical)) for (const roleName of BROWSER_FEATURE_PHYSICAL_ROLES) {
+      const list = feature.physical[roleName];
+      if (!Array.isArray(list)) continue;
+      list.forEach((component, componentIndex) => {
+        if (!browserFeatureIsRecord(component) || typeof component.ownerId !== "string") return;
+        if (!byId.has(component.ownerId)) errors.push(browserFeatureIssue(p + ".physical." + roleName + "[" + componentIndex + "].ownerId", "MISSING_COMPONENT_OWNER", "Component owner feature does not exist in this catalog."));
+      });
+    }
+  });
+
+  for (const bodyId of representedBodies) if (!rootsByBody.has(bodyId)) errors.push(browserFeatureIssue("features", "MISSING_BODY_ROOT", "Catalog contains " + bodyId + " features but no body root."));
+
+  const visited = new Set();
+  const reportedCycles = new Set();
+  for (const start of parentEdges.keys()) {
+    let current = start;
+    const trail = [];
+    const positions = new Map();
+    while (parentEdges.has(current)) {
+      if (positions.has(current)) {
+        const cycle = trail.slice(positions.get(current)).sort().join("|");
+        if (!reportedCycles.has(cycle)) {
+          reportedCycles.add(cycle);
+          errors.push(browserFeatureIssue("features", "PARENT_CYCLE", "Logical parent graph contains a cycle involving: " + cycle + "."));
+        }
+        break;
+      }
+      if (visited.has(current)) break;
+      positions.set(current, trail.length);
+      trail.push(current);
+      current = parentEdges.get(current);
+    }
+    trail.forEach((id) => visited.add(id));
+  }
+  return { valid: errors.length === 0, errors, featureCount: features.length };
+}
+
+
+  // Browser coordinate/transform adapter. Matrices remain affine through composition so
+  // nested non-uniform scales and child rotations are not lossy TRS decompositions.
+  function createBrowserWorldCoordinateAdapter(options = {}) {
+    const originStore = options.surveyOriginStore || createBrowserSurveyOriginStore({
+      storage: options.storage || window.localStorage,
+      storageKey: options.originStorageKey || "kepler-reach-survey-origins-v1"
+    });
+    const finite = (value,label) => {
+      const number=Number(value);
+      if(!Number.isFinite(number))throw new TypeError(label+" must be finite.");
+      return number;
+    };
+    const vector3 = (value,label) => {
+      if(!Array.isArray(value)||value.length!==3)throw new TypeError(label+" must be a three-element array.");
+      return value.map((entry,index)=>finite(entry,label+"["+index+"]"));
+    };
+    const normalizeBodyId = value => {
+      const key=String(value||"").trim().toLowerCase();
+      const aliases={haven:"haven",planet:"haven",luna:"luna",moon:"luna"};
+      if(!aliases[key])throw new RangeError("bodyId must resolve to canonical 'haven' or 'luna'.");
+      return aliases[key];
+    };
+    const wrapLongitude = value => {
+      const wrapped=((finite(value,"longitudeDegrees")+180)%360+360)%360-180;
+      return Object.is(wrapped,-0)?0:wrapped;
+    };
+    const matrixFromTransform = transform => {
+      if(!transform||typeof transform!=="object")throw new TypeError("A feature transform is required.");
+      const position=vector3(transform.positionM||transform.position||[0,0,0],"transform.positionM");
+      const scale=vector3(transform.scale||[1,1,1],"transform.scale");
+      if(scale.some(value=>value<=0))throw new RangeError("transform.scale must be positive.");
+      const q=transform.rotationQuaternion||[0,0,0,1];
+      if(!Array.isArray(q)||q.length!==4||!q.every(Number.isFinite))throw new TypeError("rotationQuaternion must contain four finite numbers.");
+      const quaternion=new THREE.Quaternion(q[0],q[1],q[2],q[3]);
+      if(quaternion.lengthSq()<1e-20)throw new RangeError("rotationQuaternion must be non-zero.");
+      quaternion.normalize();
+      const matrix=new THREE.Matrix4();
+      matrix.compose(new THREE.Vector3(...position),quaternion,new THREE.Vector3(...scale));
+      return matrix;
+    };
+    const matrixFromInput = value => {
+      if(value&&value.isMatrix4)return value.clone();
+      if(Array.isArray(value)&&value.length===16&&value.every(Number.isFinite)){
+        const matrix=new THREE.Matrix4();matrix.fromArray(value);return matrix;
+      }
+      return matrixFromTransform(value);
+    };
+    const transformPoint = (matrix,point) => {
+      const p=new THREE.Vector3(...vector3(point,"point"));
+      p.applyMatrix4(matrixFromInput(matrix));
+      return [p.x,p.y,p.z];
+    };
+    const bodyLocalToWorld = (bodyRootTransform,bodyLocalM) => transformPoint(bodyRootTransform,bodyLocalM);
+    const worldToBodyLocal = (bodyRootTransform,worldPositionM) => {
+      const inverse=matrixFromInput(bodyRootTransform).invert();
+      if(!Number.isFinite(inverse.determinant())||Math.abs(inverse.determinant())<1e-12)throw new RangeError("Body-root transform is singular.");
+      return transformPoint(inverse,worldPositionM);
+    };
+    const composeFeatureTransformChain = (featureId,featureById,chainOptions={}) => {
+      if(!(featureById instanceof Map))throw new TypeError("featureById must be a Map keyed by stable feature ID.");
+      const resolver=chainOptions.resolveTransform;
+      if(resolver!==undefined&&typeof resolver!=="function")throw new TypeError("resolveTransform must be a function.");
+      const chain=[],seen=new Set();let current=String(featureId),bodyId=null;
+      while(current){
+        if(seen.has(current))throw new Error("Logical parent cycle detected at "+current+".");
+        seen.add(current);
+        const feature=featureById.get(current);
+        if(!feature)throw new Error("Missing logical feature in transform chain: "+current+".");
+        if(feature.bodyId){
+          const canonical=normalizeBodyId(feature.bodyId);
+          if(bodyId&&canonical!==bodyId)throw new Error("Logical transform chain crosses body IDs.");
+          bodyId=canonical;
+        }
+        chain.push(feature);
+        current=feature.parentId===null?null:String(feature.parentId);
+      }
+      const result=new THREE.Matrix4();
+      for(let index=chain.length-1;index>=0;index--){
+        const feature=chain[index],parent=index===chain.length-1?null:chain[index+1];
+        let transform=feature.transform;
+        const frame=transform&&transform.frame;
+        const expected=parent?"object-local":"body-local";
+        if(frame&&frame!==expected){
+          if(!resolver)throw new Error("Transform frame "+frame+" for "+feature.id+" requires an explicit frame resolver; expected "+expected+".");
+          transform=resolver(feature,parent);
+        }
+        result.multiply(matrixFromTransform(transform));
+      }
+      return result;
+    };
+    const geographicToBodyLocal = input => {
+      const bodyId=normalizeBodyId(input&&input.bodyId);
+      const direction=HavenCoordinateModel.directionFromLatLon(input.latitudeDegrees,input.longitudeDegrees);
+      const radius=finite(input.bodyRadiusM,"bodyRadiusM");
+      const terrain=finite(input.terrainElevationM,"terrainElevationM");
+      const altitude=finite(input.altitudeM===undefined?0:input.altitudeM,"altitudeM");
+      if(radius<=0)throw new RangeError("bodyRadiusM must be positive.");
+      const radial=radius+terrain+altitude;
+      if(radial<=0)throw new RangeError("Terrain-relative placement resolves at or below the body centre.");
+      return {bodyId,frame:"body-local",units:"m",latitudeDegrees:finite(input.latitudeDegrees,"latitudeDegrees"),
+        longitudeDegrees:wrapLongitude(input.longitudeDegrees),altitudeM:altitude,
+        terrainElevationM:terrain,positionM:direction.map(value=>value*radial)};
+    };
+    const bodyLocalToGeographic = input => {
+      const bodyId=normalizeBodyId(input&&input.bodyId),positionM=vector3(input.positionM,"positionM");
+      const radius=finite(input.bodyRadiusM,"bodyRadiusM"),radial=Math.hypot(...positionM);
+      if(radius<=0||radial<1e-10)throw new RangeError("Body radius and body-local position must be non-zero.");
+      if(typeof input.sampleTerrain!=="function")throw new TypeError("sampleTerrain is required to recover terrain-relative altitude.");
+      const direction=positionM.map(value=>value/radial);
+      const coordinate=HavenCoordinateModel.latLonFromDirection(direction);
+      const sample=input.sampleTerrain({bodyId,direction:direction.slice(),...coordinate});
+      const terrain=finite(sample&&(sample.elevationM===undefined?sample.elevation:sample.elevationM),"sampleTerrain.elevationM");
+      return {bodyId,frame:"body-geographic",units:"m",...coordinate,altitudeM:radial-radius-terrain,terrainElevationM:terrain,bodyRadiusM:radius};
+    };
+    const resolveFeatureSurveyOrigin = feature => {
+      if(!feature||feature.coordinateFrame!=="local-enu"||!feature.surveyOrigin)throw new TypeError("Feature must declare local-enu and a surveyOrigin reference.");
+      if(!originStore||originStore.persistent!==true||typeof originStore.get!=="function")throw new TypeError("A persistent survey-origin store is required.");
+      const origin=originStore.get(feature.surveyOrigin.originId,feature.surveyOrigin.version);
+      if(!origin)throw new Error("Referenced survey origin does not exist: "+feature.surveyOrigin.originId+"#"+feature.surveyOrigin.version+".");
+      if(origin.bodyId!==normalizeBodyId(feature.bodyId))throw new Error("Survey origin and feature must belong to the same canonical body.");
+      return origin;
+    };
+    const worldSnapshotMatrix = (entity,label) => {
+      const value=entity&&entity.transform;
+      if(!value||value.coordinateSpace!=="world")throw new Error(label+" must expose an authoritative One World world-space transform.");
+      return matrixFromTransform({positionM:value.position,rotationQuaternion:value.quaternion,scale:value.scale});
+    };
+    const composeRegisteredFeatureTransformChain = (featureId,identityAdapter) => {
+      if(!identityAdapter||typeof identityAdapter.list!=="function"||
+          typeof identityAdapter.getReservation!=="function"||typeof identityAdapter.lookup!=="function") {
+        throw new TypeError("A durable One World identity adapter is required.");
+      }
+      const records=identityAdapter.list(),byId=new Map(records.map(record=>[record.id,record]));
+      const chain=[],seen=new Set();let current=String(featureId),bodyId=null;
+      while(current){
+        if(seen.has(current))throw new Error("Durable identity catalog contains a parent cycle at "+current+".");
+        seen.add(current);
+        const record=byId.get(current);
+        if(!record||record.status==="retired")throw new Error("Missing or retired durable feature identity: "+current+".");
+        if(!record.definition)throw new Error("Durable feature identity has no semantic definition: "+current+".");
+        const canonical=normalizeBodyId(record.bodyId);
+        if(bodyId&&canonical!==bodyId)throw new Error("Durable identity chain crosses canonical body IDs.");
+        bodyId=canonical;
+        const entity=identityAdapter.lookup(current);
+        if(!entity||entity.id!==current)throw new Error("Feature is not registered in authoritative One World: "+current+".");
+        if(!entity.metadata||entity.metadata.worldFeatureIdentityKey!==record.key)throw new Error("One World identity metadata does not match the durable reservation: "+current+".");
+        if((entity.logicalParentId===undefined?entity.parentId:entity.logicalParentId)!==(record.parentId===undefined?null:record.parentId)) {
+          throw new Error("One World logical parent differs from durable identity catalog for "+current+".");
+        }
+        chain.push({record,entity,definition:record.definition});
+        current=record.parentId===null?null:String(record.parentId);
+      }
+      if(!chain.length||chain[chain.length-1].definition.kind!=="body")throw new Error("Registered transform chain must terminate at a canonical body root.");
+      const root=chain[chain.length-1],rootWorld=worldSnapshotMatrix(root.entity,"Body root "+root.record.id);
+      let result=rootWorld.clone();
+      for(let index=chain.length-2;index>=0;index--){
+        const item=chain[index],parent=chain[index+1];
+        const parentWorld=worldSnapshotMatrix(parent.entity,"Parent "+parent.record.id);
+        let localTransform=item.definition.transform;
+        const frame=item.definition.coordinateFrame;
+        if(frame==="local-enu"){
+          const origin=resolveFeatureSurveyOrigin(item.definition);
+          const enuPosition=vector3(localTransform&&localTransform.positionM,"local-enu positionM");
+          const bodyPosition=originStore.toBodyLocal(origin,enuPosition);
+          const qv=localTransform.rotationQuaternion||[0,0,0,1];
+          if(!Array.isArray(qv)||qv.length!==4||!qv.every(Number.isFinite))throw new TypeError("local-enu rotationQuaternion must contain four finite numbers.");
+          const enuQuaternion=new THREE.Quaternion(qv[0],qv[1],qv[2],qv[3]);
+          if(enuQuaternion.lengthSq()<1e-20)throw new RangeError("local-enu rotationQuaternion must be non-zero.");
+          enuQuaternion.normalize();
+          const basis=origin.basisBodyLocal;
+          const B=new THREE.Matrix4().set(
+            basis.east[0],basis.north[0],basis.up[0],0,
+            basis.east[1],basis.north[1],basis.up[1],0,
+            basis.east[2],basis.north[2],basis.up[2],0,
+            0,0,0,1);
+          const rotation=new THREE.Matrix4().makeRotationFromQuaternion(enuQuaternion);
+          const bodyRotation=B.clone().multiply(rotation).multiply(B.clone().transpose());
+          const bodyQuaternion=new THREE.Quaternion().setFromRotationMatrix(bodyRotation).normalize();
+          const scale=vector3(localTransform.scale||[1,1,1],"local-enu scale");
+          if(scale.some(value=>value<=0))throw new RangeError("local-enu scale must be positive.");
+          const bodyLocalMatrix=new THREE.Matrix4().compose(new THREE.Vector3(...bodyPosition),bodyQuaternion,new THREE.Vector3(...scale));
+          const bodyWorld=rootWorld.clone().multiply(bodyLocalMatrix);
+          const inverseParent=parentWorld.clone().invert();
+          if(!Number.isFinite(inverseParent.determinant())||Math.abs(inverseParent.determinant())<1e-12)throw new RangeError("Authoritative parent transform is singular.");
+          result=parentWorld.clone().multiply(inverseParent.multiply(bodyWorld));
+        } else {
+          if(frame!=="object-local")throw new Error("Registered child "+item.record.id+" must use object-local or local-enu coordinates.");
+          result=parentWorld.clone().multiply(matrixFromTransform(localTransform));
+        }
+      }
+      return result;
+    };
+    return Object.freeze({originStore,geographicToBodyLocal,bodyLocalToGeographic,bodyLocalToWorld,worldToBodyLocal,
+      composeFeatureTransformChain,composeRegisteredFeatureTransformChain,transformPoint,resolveFeatureSurveyOrigin,matrixFromTransform});
+  }
+
+  // Browser-native durable survey-origin service. Origins are immutable and versioned;
+  // local-ENU features resolve these records by origin ID/version before registration.
+  function createBrowserSurveyOriginStore(options = {}) {
+    const storage = options.storage || window.localStorage;
+    const storageKey = options.storageKey || "kepler-reach-survey-origins-v1";
+    const schema = "kepler-survey-origin-store/1";
+    if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") {
+      throw new TypeError("Survey-origin storage requires getItem/setItem.");
+    }
+    const normalizeBody = value => {
+      const key = String(value || "").trim().toLowerCase();
+      const aliases = { haven:"haven", planet:"haven", luna:"luna", moon:"luna" };
+      if (!aliases[key]) throw new RangeError("bodyId must resolve to canonical 'haven' or 'luna'.");
+      return aliases[key];
+    };
+    const finite = (value, label) => {
+      const number = Number(value);
+      if (!Number.isFinite(number)) throw new TypeError(label + " must be finite.");
+      return number;
+    };
+    const vector = (value, label) => {
+      if (!Array.isArray(value) || value.length !== 3) throw new TypeError(label + " must be a three-element array.");
+      return value.map((entry,index)=>finite(entry,label+"["+index+"]"));
+    };
+    const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+    const norm = a => Math.hypot(a[0],a[1],a[2]);
+    const unit = (a,label) => { const n=norm(a); if(n<1e-10)throw new RangeError(label+" must be non-zero."); return a.map(v=>v/n); };
+    const wrapLongitude = value => { const n=((finite(value,"longitudeDegrees")+180)%360+360)%360-180; return Object.is(n,-0)?0:n; };
+    const direction = (lat,lon) => {
+      const latitude=finite(lat,"latitudeDegrees");
+      if(latitude < -90 || latitude > 90)throw new RangeError("latitudeDegrees must be in [-90, 90].");
+      const p=latitude*Math.PI/180,l=wrapLongitude(lon)*Math.PI/180,c=Math.cos(p);
+      return [c*Math.cos(l),Math.sin(p),c*Math.sin(l)];
+    };
+    const freeze = value => {
+      if(value && typeof value==="object" && !Object.isFrozen(value)){
+        Object.keys(value).forEach(key=>freeze(value[key]));
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const makeOrigin = input => {
+      if(!input || typeof input!=="object")throw new TypeError("Survey origin definition is required.");
+      const bodyId=normalizeBody(input.bodyId),originId=String(input.originId||"").trim(),version=Number(input.version);
+      if(!originId)throw new TypeError("originId is required.");
+      if(!Number.isInteger(version)||version<1)throw new RangeError("Survey-origin version must be a positive integer.");
+      const latitudeDegrees=finite(input.latitudeDegrees,"latitudeDegrees"),longitudeDegrees=wrapLongitude(input.longitudeDegrees);
+      if(latitudeDegrees < -90 || latitudeDegrees > 90)throw new RangeError("latitudeDegrees must be in [-90, 90].");
+      const altitudeM=finite(input.altitudeM,"altitudeM"),bodyLocalOriginM=vector(input.bodyLocalOriginM,"bodyLocalOriginM");
+      const radial=unit(bodyLocalOriginM,"bodyLocalOriginM"),expected=unit(direction(latitudeDegrees,longitudeDegrees),"geographic direction");
+      if(dot(radial,expected)<1-1e-6)throw new RangeError("bodyLocalOriginM must agree with persisted latitude/longitude.");
+      const up=unit(input.terrainNormalM?vector(input.terrainNormalM,"terrainNormalM"):radial,"terrainNormalM");
+      if(dot(up,radial)<=0)throw new RangeError("terrainNormalM must point outward.");
+      const lon=longitudeDegrees*Math.PI/180;
+      let east=unit([-Math.sin(lon),0,Math.cos(lon)],"east");
+      east=unit(east.map((v,i)=>v-up[i]*dot(east,up)),"east tangent");
+      const north=unit(cross(east,up),"north tangent");
+      east=unit(cross(up,north),"east tangent");
+      const handedness=dot(cross(east,north),up);
+      if(Math.abs(handedness+1)>1e-6)throw new Error("ENU basis handedness invariant failed.");
+      return freeze({schema:"kepler-survey-origin/1",originId,bodyId,version,latitudeDegrees,longitudeDegrees,altitudeM,
+        bodyLocalOriginM,basisBodyLocal:{east,north,up},basisHandedness:"left-handed-relative-to-current-body-local-axes",
+        createdAt:input.createdAt===undefined?null:String(input.createdAt)});
+    };
+    let records=[];
+    const load=()=>{
+      const raw=storage.getItem(storageKey);
+      if(!raw){records=[];return records;}
+      let parsed; try{parsed=JSON.parse(raw);}catch(error){throw new Error("Survey-origin storage contains malformed JSON: "+error.message);}
+      if(!parsed||parsed.schema!==schema||!Array.isArray(parsed.records))throw new Error("Survey-origin storage has an unsupported schema or shape.");
+      const seen=new Set(),validated=parsed.records.map(record=>{
+        const origin=makeOrigin(record),key=origin.originId+"#"+origin.version;
+        if(seen.has(key))throw new Error("Duplicate survey origin/version."); seen.add(key); return origin;
+      });
+      const groups=new Map();
+      validated.forEach(origin=>{
+        const group=groups.get(origin.originId)||[];
+        if(group.length&&group[0].bodyId!==origin.bodyId)throw new Error("Survey-origin body cannot change between versions.");
+        group.push(origin);groups.set(origin.originId,group);
+      });
+      for(const [id,group] of groups){group.sort((a,b)=>a.version-b.version);group.forEach((item,index)=>{
+        if(item.version!==index+1)throw new Error("Survey-origin versions for "+id+" must be sequential.");
+      });}
+      records=validated;return records;
+    };
+    const persist=next=>{storage.setItem(storageKey,JSON.stringify({schema,records:next}));records=next;};
+    const create=input=>{
+      load();const origin=makeOrigin(input),key=origin.originId+"#"+origin.version;
+      const existing=records.find(item=>item.originId+"#"+item.version===key);
+      if(existing){if(JSON.stringify(existing)!==JSON.stringify(origin))throw new Error("Survey origins are immutable; append a new version.");return existing;}
+      const prior=records.filter(item=>item.originId===origin.originId);
+      if(prior.some(item=>item.bodyId!==origin.bodyId))throw new Error("Survey-origin body cannot change between versions.");
+      const expected=prior.length?Math.max(...prior.map(item=>item.version))+1:1;
+      if(origin.version!==expected)throw new Error("Survey-origin versions must be appended sequentially; expected "+expected+".");
+      persist(records.concat(origin));return origin;
+    };
+    const get=(originId,version)=>{
+      load();const matches=records.filter(item=>item.originId===String(originId));
+      return version===undefined?(matches.sort((a,b)=>b.version-a.version)[0]||null):(matches.find(item=>item.version===Number(version))||null);
+    };
+    const list=()=>{load();return records.slice().sort((a,b)=>a.originId.localeCompare(b.originId)||a.version-b.version);};
+    const toBodyLocal=(origin,enu)=>{
+      const value=vector(enu,"enuM"),b=origin&&origin.basisBodyLocal;
+      if(!b||!origin.bodyLocalOriginM)throw new TypeError("A versioned survey origin is required.");
+      return origin.bodyLocalOriginM.map((v,i)=>v+b.east[i]*value[0]+b.north[i]*value[1]+b.up[i]*value[2]);
+    };
+    const toEnu=(origin,bodyLocal)=>{
+      const point=vector(bodyLocal,"bodyLocalM"),b=origin&&origin.basisBodyLocal;
+      if(!b||!origin.bodyLocalOriginM)throw new TypeError("A versioned survey origin is required.");
+      const delta=point.map((v,i)=>v-origin.bodyLocalOriginM[i]);
+      return [dot(delta,b.east),dot(delta,b.north),dot(delta,b.up)];
+    };
+    load();
+    return Object.freeze({schema,create,get,list,toBodyLocal,toEnu,get persistent(){return true;},get storageKey(){return storageKey;}});
+  }
+
+  // Browser-native identity reservation adapter. It persists reservations in the
+  // origin's durable storage while delegating all live entities to One World.
+  function createBrowserWorldFeatureIdentityAdapter(options = {}) {
+    const storage = options.storage || window.localStorage;
+    const storageKey = options.storageKey || "kepler-reach-world-feature-identities-v1";
+    const schema = "kepler-world-identity-reservations/1";
+    if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") {
+      throw new TypeError("Browser identity storage requires getItem/setItem.");
+    }
+    const normalizeBody = value => {
+      const key = String(value || "").trim().toLowerCase();
+      const aliases = { haven: "haven", planet: "haven", luna: "luna", moon: "luna" };
+      if (!aliases[key]) throw new RangeError("bodyId must resolve to canonical 'haven' or 'luna'.");
+      return aliases[key];
+    };
+    const identityKey = spec => {
+      const bodyId = normalizeBody(spec.bodyId);
+      const kind = String(spec.kind || "").trim().toLowerCase();
+      const authoredKey = String(spec.authoredKey || "").trim();
+      const template = String(spec.template || "default").trim();
+      if (!/^[a-z][a-z0-9-]*$/.test(kind)) throw new TypeError("kind must be a lowercase stable token.");
+      if (!authoredKey || authoredKey.length > 240 || !template || template.length > 120) throw new TypeError("Stable authored identity is invalid.");
+      return { bodyId, kind, authoredKey, template, key: JSON.stringify([bodyId, kind, template, authoredKey]) };
+    };
+    const deterministicId = async spec => {
+      const normalized = identityKey(spec);
+      if (!window.crypto || !window.crypto.subtle || typeof TextEncoder !== "function") throw new Error("WebCrypto SHA-256 is unavailable in this browser context.");
+      const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized.key));
+      const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 32);
+      return normalized.bodyId + "." + normalized.kind + "." + hex;
+    };
+    const validateCatalog = records => {
+      if (!Array.isArray(records)) throw new Error("Browser identity catalog records must be an array.");
+      const ids = new Set(), keys = new Set(), roots = new Set();
+      const kinds = new Set(["body","region","district","parcel","building","room","road","railway","station","bridge","port","dock","platform","vehicle","facility","terrain-feature","resource","flora","fauna","prop","interactable","other"]);
+      for (const record of records) {
+        if (!record || typeof record !== "object" || Array.isArray(record) ||
+            typeof record.id !== "string" || !/^[a-z0-9][a-z0-9._:-]{1,159}$/.test(record.id) ||
+            typeof record.key !== "string" || !record.key ||
+            !["haven","luna"].includes(record.bodyId) || !kinds.has(record.kind) ||
+            !["reserved","registered","retired"].includes(record.status) ||
+            typeof record.authoredKey !== "string" || !record.authoredKey ||
+            typeof record.template !== "string" || !record.template ||
+            ids.has(record.id) || keys.has(record.key)) {
+          throw new Error("Browser identity catalog failed record integrity checks.");
+        }
+        ids.add(record.id); keys.add(record.key);
+        if (record.parentId === null) {
+          if (record.kind !== "body" || roots.has(record.bodyId)) throw new Error("Browser identity catalog has an invalid or duplicate body root.");
+          roots.add(record.bodyId);
+        } else if (typeof record.parentId !== "string" || !record.parentId) {
+          throw new Error("Browser identity catalog contains an invalid parent ID.");
+        }
+      }
+      const edges = new Map();
+      for (const record of records) {
+        if (record.parentId === null) continue;
+        const parent = records.find(item => item.id === record.parentId);
+        if (!parent || parent.bodyId !== record.bodyId) throw new Error("Browser identity catalog contains an invalid parent relationship.");
+        if (parent.status === "retired" && record.status !== "retired") throw new Error("Browser identity catalog has an active descendant of a retired parent.");
+        edges.set(record.id, record.parentId);
+      }
+      const complete = new Set();
+      for (const start of edges.keys()) {
+        const path = [], positions = new Map();
+        let current = start;
+        while (edges.has(current)) {
+          if (positions.has(current)) throw new Error("Browser identity catalog contains a parent cycle.");
+          if (complete.has(current)) break;
+          positions.set(current, path.length); path.push(current); current = edges.get(current);
+        }
+        path.forEach(id => complete.add(id));
+      }
+      return true;
+    };
+    const load = () => {
+      const raw = storage.getItem(storageKey);
+      if (!raw) return [];
+      let parsed;
+      try { parsed = JSON.parse(raw); }
+      catch (error) { throw new Error("Browser identity catalog contains malformed JSON: " + error.message); }
+      if (!parsed || parsed.schema !== schema || !Array.isArray(parsed.records)) throw new Error("Browser identity catalog has an unsupported schema or shape.");
+      validateCatalog(parsed.records);
+      return parsed.records.map(record => ({ ...record }));
+    };
+    const save = records => {
+      validateCatalog(records);
+      storage.setItem(storageKey, JSON.stringify({ schema, records }));
+      return records;
+    };
+    const reserve = async spec => {
+      const normalized = identityKey(spec), id = await deterministicId(spec);
+      const records = load(), parentId = spec.parentId === undefined ? null : spec.parentId;
+      const existing = records.find(record => record.key === normalized.key);
+      if (existing) {
+        if (existing.id !== id || existing.parentId !== parentId) throw new Error("Stable identity key was previously reserved with different immutable identity or parentage.");
+        if (existing.status === "retired") throw new Error("Retired feature IDs are tombstoned and may never be reused.");
+        return { ...existing, reused: true };
+      }
+      if (records.some(record => record.id === id)) throw new Error("Deterministic feature ID collision detected.");
+      if (parentId === null) {
+        if (normalized.kind !== "body") throw new Error("Only body features may be reserved as roots.");
+        if (records.some(record => record.bodyId === normalized.bodyId && record.kind === "body" && record.parentId === null)) throw new Error("A body root is already reserved.");
+      } else {
+        const parent = records.find(record => record.id === parentId);
+        if (!parent) throw new Error("Parent identity must be reserved before a child identity.");
+        if (parent.bodyId !== normalized.bodyId) throw new Error("Parent and child must use the same canonical body ID.");
+        if (parent.status === "retired") throw new Error("Cannot reserve a child under a retired parent.");
+      }
+      const record = { id, key: normalized.key, bodyId: normalized.bodyId, kind: normalized.kind,
+        template: normalized.template, authoredKey: normalized.authoredKey, parentId,
+        status: "reserved", createdAt: Date.now() };
+      save(records.concat(record));
+      return { ...record, reused: false };
+    };
+    const register = async input => {
+      if (!input || !input.spec || !input.object || !input.definition) {
+        throw new TypeError("Browser identity register requires spec, object, and a semantic feature definition.");
+      }
+      const spec = input.spec, normalized = identityKey(spec), id = await deterministicId(spec);
+      const definition = input.definition;
+      if (!definition || typeof definition !== "object" || definition.id !== id ||
+          definition.kind !== normalized.kind || definition.bodyId !== normalized.bodyId ||
+          definition.parentId !== (spec.parentId === undefined ? null : spec.parentId)) {
+        throw new Error("Semantic feature definition must match the deterministic identity, kind, body, and parent.");
+      }
+      if (definition.coordinateFrame === "local-enu") {
+        const originStore = options.surveyOriginStore;
+        if (!originStore || originStore.persistent !== true || typeof originStore.get !== "function") {
+          throw new Error("local-enu registration requires a persistent surveyOriginStore.");
+        }
+        const reference = definition.surveyOrigin;
+        const origin = reference && originStore.get(reference.originId, reference.version);
+        if (!origin) throw new Error("Referenced survey origin does not exist: " +
+          (reference ? String(reference.originId) + "#" + String(reference.version) : "missing reference") + ".");
+        if (origin.bodyId !== normalized.bodyId) {
+          throw new Error("Survey origin and feature must belong to the same canonical body.");
+        }
+      }
+      const before = load();
+      const prior = before.find(record => record.id === id);
+      if (prior && prior.definition && JSON.stringify(prior.definition) !== JSON.stringify(definition)) {
+        throw new Error("A reserved feature's semantic definition is immutable once recorded.");
+      }
+      const semanticCatalog = before.map(record => record.id === id ? definition : record.definition).filter(Boolean);
+      if (!prior) semanticCatalog.push(definition);
+      if (before.some(record => !record.definition)) {
+        throw new Error("Existing identity reservation has no semantic definition; migrate or retire it before semantic registration.");
+      }
+      const semanticResult = validateBrowserWorldFeatureCatalog(semanticCatalog);
+      if (!semanticResult.valid) {
+        const summary = semanticResult.errors.map(error => error.path + " [" + error.ruleId + "]").join(", ");
+        throw new Error("Semantic feature validation failed: " + summary);
+      }
+      const reservation = await reserve(spec);
+      const recordsWithDefinition = load().map(record => record.id === reservation.id
+        ? { ...record, definition } : record);
+      try {
+        save(recordsWithDefinition);
+      } catch (error) {
+        // A newly created reservation must not be stranded without its semantic
+        // definition if the second durable write fails. Remove that reservation
+        // when storage recovers; reused reservations are never discarded here.
+        if (!reservation.reused) {
+          try { save(load().filter(record => record.id !== reservation.id)); }
+          catch (_) { /* Preserve the original storage error if cleanup also fails. */ }
+        }
+        throw error;
+      }
+      if (spec.parentId !== null && spec.parentId !== undefined && !getWorldEntity(spec.parentId)) {
+        throw new Error("Parent must be registered in One World before its child.");
+      }
+      const existing = getWorldEntity(reservation.id);
+      if (existing) {
+        if (!existing.metadata || existing.metadata.worldFeatureIdentityKey !== reservation.key) {
+          throw new Error("One World already contains this ID with a different identity key.");
+        }
+        return { entity: existing, reservation: { ...reservation, definition }, reused: true };
+      }
+      const entity = registerWorldEntity(input.object, {
+        id: reservation.id, name: String(input.name || input.object.name || definition.name || reservation.id),
+        kind: reservation.kind, parentId: reservation.parentId, persistence: "persistent",
+        metadata: { worldFeatureIdentityKey: reservation.key, bodyId: reservation.bodyId,
+          logicalParentId: reservation.parentId, m3IdentityAdapter: true,
+          semanticFeatureSchema: definition.schema, semanticFeatureVersion: definition.version }
+      });
+      const confirmed = getWorldEntity(reservation.id);
+      if (!confirmed || confirmed.id !== reservation.id) {
+        removeWorldEntity(reservation.id);
+        throw new Error("One World registration did not satisfy the identity postcondition.");
+      }
+      const records = load().map(record => record.id === reservation.id ? { ...record, status: "registered" } : record);
+      try {
+        save(records);
+      } catch (error) {
+        // localStorage writes are atomic: if the final durable status write fails,
+        // leave the already-persisted reservation in its prior reserved state and
+        // roll back the just-created One World entity.
+        removeWorldEntity(reservation.id);
+        throw error;
+      }
+      return { entity: confirmed, reservation: { ...reservation, definition, status: "registered" }, reused: false };
+    };
+    return Object.freeze({
+      schema,
+      deterministicId,
+      validateFeature: validateBrowserWorldFeature,
+      validateCatalog: validateBrowserWorldFeatureCatalog,
+      reserve,
+      register,
+      lookup(id) { return getWorldEntity(String(id)); },
+      getReservation(id) { return load().find(record => record.id === String(id)) || null; },
+      list() { return load(); },
+      retire(id) {
+        const key = String(id), records = load();
+        const record = records.find(item => item.id === key);
+        if (!record) throw new Error("Cannot retire an unknown feature identity.");
+        if (record.status !== "retired") {
+          const removalPolicy = record.definition && record.definition.lifecycle && record.definition.lifecycle.removalPolicy;
+          if (removalPolicy && removalPolicy !== "reject-if-children") {
+            throw new Error("Browser retirement currently supports only the reject-if-children removal policy.");
+          }
+          if (records.some(item => item.parentId === key && item.status !== "retired")) {
+            throw new Error("Cannot retire an identity with non-retired logical children.");
+          }
+          save(records.map(item => item.id === key ? { ...item, status: "retired", retiredAt: Date.now() } : item));
+        }
+        // Persist the tombstone before removing the live One World entity. A
+        // storage failure therefore leaves the live entity and catalog unchanged.
+        removeWorldEntity(key);
+        return load().find(item => item.id === key);
+      },
+      remove(id) { return removeWorldEntity(String(id)); },
+      get storageKey() { return storageKey; }
+    });
+  }
+
   function registerWorldEntity(object, profile = {}) {
     if (!object || typeof object !== "object") throw new TypeError("World entities require an object reference.");
     const id = String(profile.id || object.name || object.uuid || "");
@@ -410,19 +1155,8 @@
       const mappedId = worldObjectIds.get(object);
       if (mappedId && mappedId !== id) {
         const mappedEntity = worldEntities.get(mappedId);
-        if (mappedEntity && mappedEntity.object === object) {
-          // v0.6.196 / v0.6.194: idempotent re-register of the same Object3D.
-          // Prefer explicit id (e.g. KR_NPC_SANCHO) over auto scene-traverse id (haven:npc:sancho).
-          if (profile && profile.forceRemap === true) {
-            worldEntities.delete(mappedId);
-            worldObjectIds.delete(object);
-          } else {
-            // Return existing mapping instead of aborting ENGINE init.
-            return mappedEntity;
-          }
-        } else {
-          worldObjectIds.delete(object);
-        }
+        if (mappedEntity && mappedEntity.object === object) throw new Error('World object is already registered as "' + mappedId + '".');
+        worldObjectIds.delete(object);
       }
     }
     const e = existing || { id, createdAt: Date.now(), state: Object.create(null), tags: [], lifecycle: "active" };
@@ -441,6 +1175,7 @@
     if (profile.spatialRoot !== undefined) e.spatialRoot = profile.spatialRoot;
     if (profile.spatialOffset !== undefined) e.spatialOffset = worldVector(profile.spatialOffset);
     e.parentId = profile.parentId !== undefined ? profile.parentId : (e.parentId || null);
+    if(profile.parentId!==undefined){e.logicalParentId=profile.parentId;e.logicalParentExplicit=true;}else if(e.logicalParentExplicit!==true){e.logicalParentId=null;e.logicalParentExplicit=false;}
     const incomingTags = Array.isArray(profile.tags) ? profile.tags.map(String) : [];
     e.tags = profile.replaceTags
       ? Array.from(new Set(incomingTags))
@@ -477,12 +1212,12 @@
     o.updateWorldMatrix(true,false);
     const p=o.getWorldPosition(new THREE.Vector3()), q=o.getWorldQuaternion(new THREE.Quaternion()), z=o.getWorldScale(new THREE.Vector3());
     e.transform={position:[p.x,p.y,p.z],quaternion:[q.x,q.y,q.z,q.w],scale:[z.x,z.y,z.z],localPosition:[o.position.x,o.position.y,o.position.z],coordinateSpace:"world"};
-    const parent=o.parent && worldObjectIds.get(o.parent); if(parent)e.parentId=parent;
+    const parent=o.parent && worldObjectIds.get(o.parent); e.renderParentId=parent||null; if(e.logicalParentExplicit)e.parentId=e.logicalParentId; else if(parent)e.parentId=parent;
     return e;
   }
   function worldEntitySnapshot(e) {
     syncWorldEntity(e);
-    return {id:e.id,name:e.name,kind:e.kind,representation:e.representation,owner:e.owner,persistence:e.persistence,lifecycle:e.lifecycle,parentId:e.parentId,objectUuid:e.objectUuid,instanceId:e.instanceId,localPosition:e.localPosition,transform:e.transform?{...e.transform}:null,physical:{massKg:e.massKg??null,densityKgM3:e.densityKgM3??null,structuralStrength:e.structuralStrength??null,material:e.material},tags:e.tags.slice(),state:{...e.state},metadata:{...(e.metadata||{})},createdAt:e.createdAt,updatedAt:e.updatedAt};
+    return {id:e.id,name:e.name,kind:e.kind,representation:e.representation,owner:e.owner,persistence:e.persistence,lifecycle:e.lifecycle,parentId:e.parentId,logicalParentId:e.logicalParentExplicit?e.logicalParentId:null,renderParentId:e.renderParentId||null,objectUuid:e.objectUuid,instanceId:e.instanceId,localPosition:e.localPosition,transform:e.transform?{...e.transform}:null,physical:{massKg:e.massKg??null,densityKgM3:e.densityKgM3??null,structuralStrength:e.structuralStrength??null,material:e.material},tags:e.tags.slice(),state:{...e.state},metadata:{...(e.metadata||{})},createdAt:e.createdAt,updatedAt:e.updatedAt};
   }
   function getWorldEntity(id) { const e=worldEntities.get(String(id)); return e?worldEntitySnapshot(e):null; }
   function listWorldEntities(options={}) {
@@ -711,6 +1446,68 @@
       if(index>=0)sphericalBoundaries.splice(index,1);
     }
     worldEntities.delete(k);worldRevision++;return true;
+  }
+  function runWorldTransformAcceptance() {
+    const prefix = "m3-transform-acceptance-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    const ids = { root: prefix + "-root", parent: prefix + "-parent", child: prefix + "-child" };
+    const root = new THREE.Group(), parent = new THREE.Group(), child = new THREE.Group();
+    root.name = ids.root; parent.name = ids.parent; child.name = ids.child;
+    root.position.set(10, 2, -3); root.rotation.set(0.2, Math.PI / 2, -0.1); root.scale.set(2, 3, 4);
+    parent.position.set(1, 0.5, -2); parent.rotation.set(0, 0, Math.PI / 2); parent.scale.set(1.5, 2, 0.5);
+    child.position.set(0, 2, 1); child.rotation.set(Math.PI / 4, 0.1, 0); child.scale.set(0.5, 1.25, 2);
+    root.add(parent); parent.add(child);
+    const baseline = worldEntities.size, registered = [], checks = {};
+    const closeArray = (a, b, tolerance = 1e-7) => Array.isArray(a) && Array.isArray(b) &&
+      a.length === b.length && a.every((value, index) => Number.isFinite(value) && Math.abs(value - b[index]) <= tolerance);
+    const transformOf = object => {
+      object.updateWorldMatrix(true, false);
+      const p = object.getWorldPosition(new THREE.Vector3());
+      const q = object.getWorldQuaternion(new THREE.Quaternion());
+      const z = object.getWorldScale(new THREE.Vector3());
+      return { position:[p.x,p.y,p.z], quaternion:[q.x,q.y,q.z,q.w], scale:[z.x,z.y,z.z] };
+    };
+    let result;
+    try {
+      registerWorldEntity(root, { id:ids.root, kind:"m3-transform-acceptance", persistence:"session", tags:["m3-transform-acceptance"] });
+      registered.push(ids.root);
+      registerWorldEntity(parent, { id:ids.parent, parentId:ids.root, kind:"m3-transform-acceptance", persistence:"session", tags:["m3-transform-acceptance"] });
+      registered.push(ids.parent);
+      registerWorldEntity(child, { id:ids.child, parentId:ids.parent, kind:"m3-transform-acceptance", persistence:"session", tags:["m3-transform-acceptance"] });
+      registered.push(ids.child);
+      const initial = {};
+      for (const [key, object] of Object.entries({ root, parent, child })) {
+        const snapshot = getWorldEntity(ids[key]), expected = transformOf(object);
+        initial[key] = snapshot && snapshot.transform;
+        checks[key + "InitialTransform"] = !!snapshot &&
+          closeArray(snapshot.transform.position, expected.position) &&
+          closeArray(snapshot.transform.quaternion, expected.quaternion) &&
+          closeArray(snapshot.transform.scale, expected.scale);
+      }
+      checks.renderHierarchy = getWorldEntity(ids.parent).renderParentId === ids.root &&
+        getWorldEntity(ids.child).renderParentId === ids.parent;
+      checks.logicalHierarchy = getWorldEntity(ids.parent).logicalParentId === ids.root &&
+        getWorldEntity(ids.child).logicalParentId === ids.parent;
+      const beforeMove = getWorldEntity(ids.child).transform.position.slice();
+      root.position.x += 7.25; root.rotation.y -= 0.35;
+      root.updateMatrixWorld(true);
+      refreshWorldEntities({ tag:"m3-transform-acceptance" });
+      const moved = getWorldEntity(ids.child), expectedMoved = transformOf(child);
+      checks.nestedTransformPropagation = closeArray(moved.transform.position, expectedMoved.position) &&
+        closeArray(moved.transform.quaternion, expectedMoved.quaternion) &&
+        closeArray(moved.transform.scale, expectedMoved.scale) &&
+        !closeArray(beforeMove, moved.transform.position);
+      result = { schema:"kepler-m3-world-transform-acceptance/1", checks, ids, initial,
+        movedTransform:moved && moved.transform, expectedMoved, worldSizeBefore:baseline };
+    } catch (error) {
+      result = { schema:"kepler-m3-world-transform-acceptance/1", checks, ids,
+        error:String(error && error.stack || error), worldSizeBefore:baseline };
+    } finally {
+      for (const id of registered.reverse()) removeWorldEntity(id);
+      root.remove(parent); parent.remove(child);
+    }
+    result.worldSizeAfterCleanup = worldEntities.size;
+    result.pass = Object.values(checks).every(Boolean) && worldEntities.size === baseline;
+    return result;
   }
   function worldSnapshot(options={}) {
     const limit=Math.max(1,Math.min(5000,Number(options.limit)||500)),kind=options.kind?String(options.kind):null,tag=options.tag?String(options.tag):null,lifecycle=options.lifecycle===undefined?"active":String(options.lifecycle),entities=[];
@@ -4456,6 +5253,22 @@ const FaunaWorldPublicationService = (() => {
 // Shared analytical terrain and registered walkable-support queries.
 // This adapter owns no registry, gravity, collision, or movement state.
 const ActorSupportQueryService = (() => {
+  function bodyLocalTangentFrame(direction) {
+    const radial = new THREE.Vector3(Number(direction[0]), Number(direction[1]), Number(direction[2]));
+    if (!Number.isFinite(radial.x) || !Number.isFinite(radial.y) || !Number.isFinite(radial.z) || radial.lengthSq() < 1e-12) {
+      throw new TypeError("A finite non-zero body-local direction is required.");
+    }
+    radial.normalize();
+    // Haven longitude increases eastward from +X toward +Z. At the prime
+    // meridian, geographic East is therefore +Z and geographic North is +Y.
+    let east = radial.clone().cross(new THREE.Vector3(0, 1, 0));
+    // Longitude is singular at either pole; use +Z as a deterministic fallback.
+    if (east.lengthSq() < 1e-7) east.set(0, 0, 1);
+    east.normalize();
+    const north = east.clone().cross(radial).normalize();
+    return { east, north, up: radial };
+  }
+
   function sampleSurface(worldPosition) {
     const surfaceRoot=activeSurfaceBody==="moon"&&moonWorld?moonWorld:planetWorld;
     const surfaceRadius=activeSurfaceBody==="moon"?CONFIG.moonRadius:CONFIG.planetRadius;
@@ -4463,12 +5276,11 @@ const ActorSupportQueryService = (() => {
     const local = surfaceRoot.worldToLocal(worldPosition.clone());
     const radial = local.clone().normalize();
     const terrain = profile(radial.x, radial.y, radial.z);
-    // Estimate the terrain gradient along two tangent directions so the
+    // Estimate the terrain gradient along geographic East and North so the
     // explorer follows the actual slope rather than the planet radius.
-    let east = new THREE.Vector3(0, 1, 0).cross(radial);
-    if (east.lengthSq() < 1e-7) east.set(1, 0, 0);
-    east.normalize();
-    const north = radial.clone().cross(east).normalize();
+    const tangentFrame = bodyLocalTangentFrame(radial.toArray());
+    const east = tangentFrame.east;
+    const north = tangentFrame.north;
     const sampleAngle = activeSurfaceBody==="moon" ? (1.0/CONFIG.moonRadius) : 0.006;
     const sampleAt = direction => {
       const n = radial.clone().addScaledVector(direction, sampleAngle).normalize();
@@ -4596,7 +5408,7 @@ const ActorSupportQueryService = (() => {
     return null;
   }
 
-  return Object.freeze({sampleSurface, sampleFootSupport});
+  return Object.freeze({sampleSurface, sampleFootSupport, tangentFrame: bodyLocalTangentFrame});
 })();
 // Composes the shared physics primitives into one stable world-space
 // movement contract for built-in and external physical actors. Collision,
@@ -5545,18 +6357,7 @@ const FaunaBehaviorService = (() => {
     if(q.visited&&pos.distanceTo(bartenderNpcRef.getWorldPosition(new THREE.Vector3()))<30){q.complete=true;ranchGame.credits+=75;ranchGame.dialogue="You made it back! Here are your 75 credits.";setStatus("QUEST COMPLETE // +75 CREDITS");if(ranchPanel.style.display!=="none")renderRanchPanel("quests");}
   }
   const moonRxShop=[{name:"Personal Jetpack",price:85},{name:"Herbal Speed Tonic",price:20},{name:"Location Beacon",price:30},{name:"Pocket Star Map",price:25}];
-  const sanchosShop=[
-    {name:"Frontier Sidearm",price:60},
-    {name:"Pulse Carbine",price:110},
-    {name:"Shock Baton",price:35},
-    {name:"Rail-Splitter Rifle",price:160},
-    {name:"Meteor Scattergun",price:145},
-    {name:"Zero-G Revolver",price:95},
-    {name:"Plasma Machete",price:80},
-    {name:"Ion Whip",price:70},
-    {name:"Star Marshal Special",price:220},
-    {name:"Bandolier of Micro-Rockets",price:130}
-  ];
+  const sanchosShop=[{name:"Frontier Sidearm",price:60},{name:"Pulse Carbine",price:110},{name:"Shock Baton",price:35}];
   function openWhizzDancePanel(){if(!onFoot)return;whizzDancePanel.replaceChildren();const h=document.createElement("h2");h.textContent="WHIZZ'S DANCE HOUSE";h.style.color="#ffd92f";whizzDancePanel.appendChild(h);const p=document.createElement("p");p.textContent="The floor is open! The DJ is spinning interstellar favorites. Watch out for the space chickens and watermelons.";whizzDancePanel.appendChild(p);const b=document.createElement("button");b.textContent="BACK TO THE DANCE FLOOR";Object.assign(b.style,{padding:"11px 14px",marginTop:"8px",background:"#6d477d",color:"#fff0c0",border:"1px solid #ffd92f",borderRadius:"5px",font:"bold 12px monospace"});b.onclick=()=>whizzDancePanel.style.display="none";whizzDancePanel.appendChild(b);whizzDancePanel.style.display="block";}
   function openShopPanel(kind){
     if(!onFoot)return;
@@ -5564,7 +6365,7 @@ const FaunaBehaviorService = (() => {
     shopPanel.replaceChildren();
     const h=document.createElement("h2");h.textContent=title;h.style.color="#ffd92f";shopPanel.appendChild(h);
     const credits=document.createElement("p");credits.textContent="CREDITS: "+ranchGame.credits;shopPanel.appendChild(credits);
-    const intro=document.createElement("p");intro.textContent=isRx?"Jetpacks, field remedies and exploration gear.":"Space guns, bounty kit, and frontier hardware. Sancho does not ask questions.";shopPanel.appendChild(intro);
+    const intro=document.createElement("p");intro.textContent=isRx?"Jetpacks, field remedies and exploration gear.":"Frontier protection and practical hardware.";shopPanel.appendChild(intro);
     for(const item of items){shopPanel.appendChild(ranchBtn("BUY "+item.name+" — "+item.price+" CREDITS",()=>{
       if(ranchGame.credits<item.price){setStatus("NOT ENOUGH CREDITS",true);return;}
       ranchGame.credits-=item.price;addRanchItem(item.name);setStatus("PURCHASE COMPLETE // "+item.name+" ADDED TO INVENTORY");openShopPanel(kind);
@@ -6377,6 +7178,7 @@ const FaunaBehaviorService = (() => {
       setStatus("RAY GUN // MUST BE ON FOOT");
       return;
     }
+    if(havenSidearmFire())return;
     const ray=new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(0,0),camera);
     ray.far=120;
@@ -6481,6 +7283,7 @@ const FaunaBehaviorService = (() => {
   }
 
   function updateEquipment(delta,time){
+  havenKitUpdate(delta,time);
   for(let i=explorerEquipment.beams.length-1;i>=0;i--){
     const b=explorerEquipment.beams[i];
     b.life-=delta;
@@ -7991,6 +8794,9 @@ const HAVEN_DEM_EMBED = {
       if(distance<130*3)land=true;
     }
 
+    { const ml = Math.hypot(x, y, z) || 1, md = Math.acos(THREE.MathUtils.clamp((x * HAVEN_FROSTPEAK.x + y * HAVEN_FROSTPEAK.y + z * HAVEN_FROSTPEAK.z) / ml, -1, 1)) * CONFIG.planetRadius;
+      if (md < HAVEN_FROSTPEAK.radius) { const t = 1 - md / HAVEN_FROSTPEAK.radius, lift = HAVEN_FROSTPEAK.height * t * t * (3 - 2 * t); elevation += lift; if (lift > 0.8) land = true; } }
+
     const landform = !land ? "ocean-basin"
       : (ridges > 0.42 && elevation > 5.5) ? "mountain-chain"
       : (broad < -0.30 && elevation < 5.5) ? "valley"
@@ -9139,6 +9945,1951 @@ const HAVEN_DEM_EMBED = {
   }
 
 
+  // <<DECK_TOWN_BEGIN>>
+  // ============================================================
+  // HAVEN DECK TOWN // v0.6.194 — rebuilt from scratch
+  // One deck, one coordinate frame, one datum. The frame T is
+  // aligned to the Haven equatorial railway at Station 0:
+  //   X = +longitude (along the track), Z = north (across it),
+  //   Y = radial up from the deck top. Origin = Station 0 centre.
+  // The deck top sits flush with the Station 0 platform top.
+  // Buildings are authored in flat T coordinates and placed on
+  // the sphere with one conformal frame per building.
+  // ============================================================
+  const DECK_TOWN = Object.freeze({
+    id: "haven-deck-town",
+    deckTop: 7.02,          // metres above planetRadius; == Station 0 platform top (rail datum 5.8 + 0.8 + 0.42)
+    deckDepth: 0.9,
+    cell: 2,
+    bounds: Object.freeze({ x0: -68, x1: 150, z0: 22, z1: 112 }),
+    storyHeight: 4.2, slab: 0.3, wall: 0.4,
+    doorW: 2.6, doorH: 3.2, winW: 1.6, sill: 1.1, winTop: 2.9,
+    riser: 0.42, tread: 0.62, stairW: 1.9, parapet: 1.1,
+    pierTop: 1.6,
+    streetsX: Object.freeze([[-38, -30], [-4, 4], [30, 38], [64, 72]]),
+    streetsZ: Object.freeze([[29, 37], [67, 75]]),
+    cols: Object.freeze({ c1: [-64, -38], c2: [-30, -4], c3: [4, 30], c4: [38, 64] }),
+    rows: Object.freeze({ r1: [37, 67], r2: [75, 103] }),
+    apron: Object.freeze({ x0: 72, x1: 150, z0: 27, z1: 104 }),
+    pads: Object.freeze([{ id: "pad-a", x: 124, z: 45, r: 10 }, { id: "pad-b", x: 124, z: 87, r: 10 }, { id: "pad-c", x: 138, z: 66, r: 9 }]),
+    stationPlatform: Object.freeze({ x0: -23, x1: 23, z0: 4, z1: 22 })
+  });
+
+  function havenDeckTownZone(x, z) {
+    const C = DECK_TOWN, b = C.bounds;
+    if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) return null;
+    const a = C.apron;
+    if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) return "apron";
+    if (z < 29) return "promenade";
+    if (z >= 103) return "harbor-front";
+    for (const s of C.streetsZ) if (z >= s[0] && z < s[1]) return "street";
+    if (x < C.streetsX[3][1]) for (const s of C.streetsX) if (x >= s[0] && x < s[1]) return "street";
+    if (x >= C.streetsX[3][1]) return "apron";
+    return "lot";
+  }
+
+  function havenDeckTownSpec(opts) {
+    const C = DECK_TOWN, H = C.storyHeight, T = C.wall;
+    const prims = [], buildings = [], props = [], signs = [], npcs = [];
+    let cur = null;
+    function P(w, h, d, x, y, z, mat, f) {
+      const o = { b: cur, w, h, d, x, y, z, mat, glass: false, emit: false, walk: null, solid: undefined };
+      if (f) Object.assign(o, f);
+      if (o.solid === undefined) o.solid = !!o.walk || h >= 0.72;
+      if (cur) cur.count++;
+      prims.push(o);
+      return o;
+    }
+    // Wall along X at constant z, y0..y1, with openings [{a0,a1,y0,y1,glass}] in absolute X.
+    function wallX(zc, x0, x1, y0, y1, thick, mat, openings) {
+      const ops = (openings || []).slice().sort((p, q) => p.a0 - q.a0);
+      let c = x0;
+      const piece = (a0, a1, b0, b1) => { if (a1 - a0 > 0.01 && b1 - b0 > 0.01) P(a1 - a0, b1 - b0, thick, (a0 + a1) / 2, b0, zc, mat); };
+      for (const o of ops) {
+        piece(c, o.a0, y0, y1); piece(o.a0, o.a1, y0, o.y0); piece(o.a0, o.a1, o.y1, y1);
+        if (o.glass) P(o.a1 - o.a0, o.y1 - o.y0, 0.1, (o.a0 + o.a1) / 2, o.y0, zc, "glass", { glass: true });
+        c = o.a1;
+      }
+      piece(c, x1, y0, y1);
+    }
+    function wallZ(xc, z0, z1, y0, y1, thick, mat, openings) {
+      const ops = (openings || []).slice().sort((p, q) => p.a0 - q.a0);
+      let c = z0;
+      const piece = (a0, a1, b0, b1) => { if (a1 - a0 > 0.01 && b1 - b0 > 0.01) P(thick, b1 - b0, a1 - a0, xc, b0, (a0 + a1) / 2, mat); };
+      for (const o of ops) {
+        piece(c, o.a0, y0, y1); piece(o.a0, o.a1, y0, o.y0); piece(o.a0, o.a1, o.y1, y1);
+        if (o.glass) P(0.1, o.y1 - o.y0, o.a1 - o.a0, xc, o.y0, (o.a0 + o.a1) / 2, "glass", { glass: true });
+        c = o.a1;
+      }
+      piece(c, z1, y0, y1);
+    }
+    const win = (c, s) => ({ a0: c - C.winW / 2, a1: c + C.winW / 2, y0: s * H + C.sill, y1: s * H + C.winTop, glass: true });
+    const door = (c, w, s) => ({ a0: c - (w || C.doorW) / 2, a1: c + (w || C.doorW) / 2, y0: (s || 0) * H, y1: (s || 0) * H + C.doorH, glass: false });
+
+    // ---- furniture helpers (solid blocks where a body would block; thin items are walk-through) ----
+    const table = (x, z, w, d, y) => { y = y || 0; P(w, 0.82, d, x, y, z, "wood"); P(w + 0.2, 0.08, d + 0.2, x, y + 0.82, z, "woodDark", { solid: false }); };
+    const chair = (x, z, y) => P(0.5, 0.5, 0.5, x, y || 0, z, "woodDark", { solid: false });
+    const counter = (x, z, w, d, y) => { y = y || 0; P(w, 1.1, d, x, y, z, "woodDark"); P(w + 0.2, 0.1, d + 0.2, x, y + 1.1, z, "brass", { solid: false }); };
+    const shelf = (x, z, w, d, mat, y) => { y = y || 0; P(w, 2.2, d, x, y, z, mat || "woodDark"); for (let i = 0; i < 3; i++) P(w * 0.9, 0.35, d * 1.05, x, y + 0.4 + i * 0.6, z, i % 2 ? "coral" : "turquoise", { solid: false }); };
+    const crate = (x, z, s, y) => P(s, s, s, x, y || 0, z, "crate");
+    const bed = (x, z, w, d, y) => { y = y || 0; P(w, 0.5, d, x, y, z, "woodDark", { solid: false }); P(w * 0.92, 0.16, d * 0.92, x, y + 0.5, z, "coral", { solid: false }); P(w * 0.6, 0.14, 0.45, x, y + 0.66, z + d * 0.36, "cream", { solid: false }); };
+    const rug = (x, z, w, d, mat, y) => P(w, 0.04, d, x, (y || 0) + 0.01, z, mat || "rug", { solid: false });
+    const lampCeil = (x, z, y) => P(0.8, 0.18, 0.8, x, y, z, "neonMint", { emit: true, solid: false });
+
+    // ---- building shell: walls with windows, a front door, upper floors, roof, parapet, stairs ----
+    function shell(b, o) {
+      const { cx, cz, w, d, stories } = b;
+      const x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2;
+      const top = stories * H + (o.extra || 0);
+      b.top = top; b.x0 = x0; b.x1 = x1; b.z0 = z0; b.z1 = z1;
+      const wm = o.wall || "stucco", doorX = o.doorX === undefined ? cx : o.doorX;
+      for (let s = 0; s < stories; s++) {
+        const y0 = s * H, y1 = (s === stories - 1) ? top : (s + 1) * H;
+        const frontOps = s === 0 ? [door(doorX, o.doorWidth)] : [];
+        const wc = o.frontWindows || [-7, -4, 4, 7];
+        for (const dx of wc) { const c = cx + dx; if (!(s === 0 && Math.abs(c - doorX) < C.doorW / 2 + C.winW / 2 + 0.3)) frontOps.push(win(c, s)); }
+        wallX(z0, x0, x1, y0, y1, T, wm, frontOps);
+        const backOps = []; for (const dx of (o.backWindows || [-6, 0, 6])) backOps.push(win(cx + dx, s));
+        if (s === 0 && o.backDoor !== undefined) backOps.push(door(cx + o.backDoor, 2.2));
+        wallX(z1, x0, x1, y0, y1, T, wm, backOps);
+        const sideWin = o.sideWindows || [-5, 5];
+        const sw = sideWin.map(dz => win(cz + dz, s));
+        wallZ(x0, z0, z1, y0, y1, T, wm, sw);
+        wallZ(x1, z0, z1, y0, y1, T, wm, o.eastSolid ? [] : sw.map(q => Object.assign({}, q)));
+      }
+      // base trim and cornice
+      P(w + 0.3, 0.35, d + 0.3, cx, 0, cz, "trim", { solid: false });
+      P(w + 0.6, 0.3, d + 0.6, cx, top, cz, "trim", { solid: false });
+      // roof (standable) with parapet
+      if (!o.noRoof) P(w, C.slab, d, cx, top - C.slab, cz, "roof", { walk: b.id + ":roof" });
+      return b;
+    }
+    // upper floor slab(s) with an optional rectangular hole [hx0,hx1,hz0,hz1]
+    function floorSlab(b, s, hole, mat) {
+      const x0 = b.x0 + T, x1 = b.x1 - T, z0 = b.z0 + T, z1 = b.z1 - T, y = s * H - C.slab;
+      const id = b.id + ":floor" + s;
+      const slab = (ax0, ax1, az0, az1, k) => { if (ax1 - ax0 > 0.05 && az1 - az0 > 0.05) P(ax1 - ax0, C.slab, az1 - az0, (ax0 + ax1) / 2, y, (az0 + az1) / 2, mat || "plankDark", { walk: id + k }); };
+      if (!hole) { slab(x0, x1, z0, z1, ""); return; }
+      const [hx0, hx1, hz0, hz1] = hole;
+      slab(x0, hx0, z0, z1, "-w"); slab(hx1, x1, z0, z1, "-e"); slab(hx0, hx1, z0, hz0, "-s"); slab(hx0, hx1, hz1, z1, "-n");
+    }
+    // interior straight stair along the west wall, ground -> floor 1. Returns the hole to cut in the floor.
+    function interiorStair(b, zStartOffset) {
+      const n = Math.round(H / C.riser), rise = H / n;
+      const xc = b.x0 + T + 0.1 + C.stairW / 2, zs = b.z0 + T + (zStartOffset || 3.0);
+      for (let i = 0; i < n; i++) P(C.stairW, (i + 1) * rise, C.tread, xc, 0, zs + i * C.tread + C.tread / 2, "plankDark", { walk: b.id + ":stair" + i, solid: false });
+      b.stairs.push({ kind: "interior", n, rise, tread: C.tread, x: xc, zStart: zs, zEnd: zs + n * C.tread, top: H });
+      const hole = [b.x0 + T, b.x0 + T + C.stairW + 0.5, zs + 3 * C.tread - 0.3, zs + n * C.tread];
+      P(0.12, 1.1, hole[3] - hole[2], hole[1] + 0.06, H, (hole[2] + hole[3]) / 2, "brass");
+      P(hole[1] - hole[0], 1.1, 0.12, (hole[0] + hole[1]) / 2, H, hole[2] - 0.06, "brass");
+      return hole;
+    }
+    // exterior stair on the east side to the roof, with a landing and parapet gap.
+    function roofAccess(b) {
+      const n = Math.ceil(b.top / C.riser), rise = b.top / n;
+      const xc = b.x1 + 0.1 + C.stairW / 2, zs = b.z0 + 0.5;
+      for (let i = 0; i < n; i++) P(C.stairW, (i + 1) * rise, C.tread, xc, 0, zs + i * C.tread + C.tread / 2, "metal", { walk: b.id + ":rstair" + i, solid: false });
+      const zEnd = zs + n * C.tread, lz0 = zEnd, lz1 = zEnd + 1.8;
+      P(C.stairW + 0.5, C.slab, lz1 - lz0, b.x1 - T / 2 + (C.stairW + 0.5) / 2, b.top - C.slab, (lz0 + lz1) / 2, "metal", { walk: b.id + ":rlanding" });
+      const gz0 = lz0 + 0.1, gz1 = lz1 - 0.1;
+      b.stairs.push({ kind: "roof", n, rise, tread: C.tread, x: xc, zStart: zs, zEnd, top: b.top, gap: [gz0, gz1] });
+      return [gz0, gz1];
+    }
+    function parapet(b, gap) {
+      const y = b.top, h = C.parapet, t = 0.3;
+      P(b.w + 0.6, h, t, b.cx, y, b.z0 - 0.15, "trim"); P(b.w + 0.6, h, t, b.cx, y, b.z1 + 0.15, "trim");
+      P(t, h, b.d, b.x0 - 0.15, y, b.cz, "trim");
+      if (gap) { if (gap[0] - b.z0 > 0.1) P(t, h, gap[0] - b.z0, b.x1 + 0.15, y, (b.z0 + gap[0]) / 2, "trim"); if (b.z1 - gap[1] > 0.1) P(t, h, b.z1 - gap[1], b.x1 + 0.15, y, (gap[1] + b.z1) / 2, "trim"); }
+      else P(t, h, b.d, b.x1 + 0.15, y, b.cz, "trim");
+    }
+    function sign(b, text, color) {
+      signs.push({ b, text, w: Math.min(b.w - 2, 14), h: 1.0, x: b.cx, y: b.top + 0.05, z: b.z0 - 0.31, color: color || "#ffd92f" });
+    }
+    const TPL = {};
+    function instantiate(tpl, o) {
+      const dm = TPL[tpl].dims;
+      const b = { id: o.id, lot: o.lot, slug: o.slug || tpl, name: o.name || dm.name, kind: dm.kind, cx: o.cx, cz: o.cz, w: dm.w, d: dm.d, stories: dm.stories, count: 0, stairs: [], interior: [], signText: o.sign || null };
+      buildings.push(b); cur = b; TPL[tpl].build(b); return b;
+    }
+    function newBuilding(lot, slug, name, kind, w, d, stories, extra) {
+      const col = C.cols[lot.slice(0, 2)], row = C.rows[lot.slice(2)];
+      const b = { id: C.id + ":" + lot + ":" + slug, lot, slug, name, kind, cx: (col[0] + col[1]) / 2, cz: (row[0] + row[1]) / 2, w, d, stories, count: 0, stairs: [], interior: [] };
+      buildings.push(b); cur = b; return b;
+    }
+    const finish = (b, signText, signColor) => { const gap = roofAccess(b); parapet(b, gap); sign(b, b.signText || signText || b.name.toUpperCase(), signColor); cur = null; };
+
+    // ===================== 1. SUNDOWN HOTEL (2 stories) =====================
+    TPL["sundown-hotel"] = { dims: { kind: "hotel", name: "Sundown Hotel", w: 20, d: 24, stories: 2 }, build(b) {
+      shell(b, { wall: "coral", frontWindows: [-7, -4, 4, 7], sideWindows: [-6, 0, 6] });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      const hole = interiorStair(b, 3.0); floorSlab(b, 1, hole);
+      // lobby: front desk, key shelf, lounge
+      counter(b.cx + 3, lz0 + 5, 6, 1.2); shelf(b.cx + 3, lz0 + 7.2, 6, 0.5, "woodDark");
+      rug(b.cx + 3, lz0 + 10, 8, 5, "rug"); table(b.cx + 5, lz0 + 11, 2.2, 1.2); chair(b.cx + 3, lz0 + 11); chair(b.cx + 7, lz0 + 11);
+      table(b.cx - 1, lz1 - 3, 1.6, 1.6); chair(b.cx - 3, lz1 - 3); chair(b.cx + 1, lz1 - 3);
+      P(1.2, 1.0, 1.2, lx1 - 2, 0, lz1 - 2, "plant", { solid: false });
+      // upstairs: a corridor along the stair landing and four guest rooms with open doorways
+      const y1 = H, px0 = lx0 + 2.8, wy = y1 + H - 0.3, cz0 = b.cz - 3.5, cz1 = b.cz - 0.5, midX = b.cx + 3.5;
+      wallX(cz0, px0, lx1, y1, wy, 0.3, "stucco", [door(b.cx - 3, 2.2, 1), door(b.cx + 7, 2.2, 1)]);
+      wallX(cz1, px0, lx1, y1, wy, 0.3, "stucco", [door(b.cx - 3, 2.2, 1), door(b.cx + 7, 2.2, 1)]);
+      wallZ(midX, lz0, cz0, y1, wy, 0.3, "stucco"); wallZ(midX, cz1, lz1, y1, wy, 0.3, "stucco");
+      wallZ(px0, lz0, cz0, y1, wy, 0.3, "stucco"); wallZ(px0, cz1, lz1, y1, wy, 0.3, "stucco");
+      bed(b.cx - 2, lz0 + 2.5, 2.0, 1.4, y1); table(b.cx + 1.8, lz0 + 2.5, 1.2, 1.2, y1);
+      bed(b.cx + 7, lz0 + 2.5, 2.0, 1.4, y1); table(b.cx + 5, lz0 + 2.5, 1.2, 1.2, y1);
+      bed(b.cx - 2, lz1 - 2.5, 2.0, 1.4, y1); table(b.cx + 1.8, lz1 - 2.5, 1.2, 1.2, y1);
+      bed(b.cx + 7, lz1 - 2.5, 2.0, 1.4, y1); table(b.cx + 5, lz1 - 2.5, 1.2, 1.2, y1);
+      rug((px0 + lx1) / 2, (cz0 + cz1) / 2, lx1 - px0, 2, "rug", y1);
+      // roof terrace
+      for (let i = 0; i < 3; i++) { P(2.4, 0.5, 0.7, b.cx - 5 + i * 4, b.top, b.cz + 4, "woodDark", { solid: false }); }
+      P(1.4, 1.0, 1.4, b.cx + 6, b.top, b.cz - 3, "plant", { solid: false });
+      b.interior = ["front desk", "key shelf", "lounge", "4 guest rooms", "rooftop terrace"];
+      finish(b, "SUNDOWN HOTEL", "#ffb3a0"); } };
+
+    // ===================== 2. FRONTIER MERCANTILE (1 story) =====================
+    TPL["mercantile"] = { dims: { kind: "shop", name: "Frontier Mercantile", w: 20, d: 22, stories: 1 }, build(b) {
+      shell(b, { wall: "turquoise", frontWindows: [-7, -4, 4, 7], backDoor: 6 });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      counter(b.cx + 5, lz0 + 4.5, 6, 1.2);
+      for (let i = 0; i < 3; i++) shelf(b.cx - 6 + i * 6, lz1 - 0.8, 4.8, 0.7);
+      shelf(lx0 + 0.6, b.cz + 2, 0.7, 8); shelf(lx1 - 0.6, b.cz + 2, 0.7, 8);
+      table(b.cx - 5, b.cz + 1, 2.4, 1.2); table(b.cx + 5, b.cz + 1, 2.4, 1.2); table(b.cx, b.cz + 5, 4, 1.2);
+      for (let i = 0; i < 4; i++) P(0.9, 1.1, 0.9, lx1 - 1.2 - (i % 2) * 1.0, 0, lz0 + 6 + i * 1.3, "barrel");
+      crate(lx0 + 1.2, lz1 - 2.4, 1.2); crate(lx0 + 1.2, lz1 - 3.7, 1.2); crate(lx0 + 2.6, lz1 - 2.4, 1.2); crate(lx0 + 1.9, lz1 - 2.4, 1.0, 1.2);
+      P(0.9, 1.5, 0.9, b.cx + 6.5, 0, lz0 + 4.5, "metal"); // scale
+      b.interior = ["sales counter", "wall shelving", "display tables", "stock room with crates", "back door"];
+      finish(b, "FRONTIER MERCANTILE", "#a8ffe8"); } };
+
+    // ===================== 3. BLUE MOON CANTINA (2 stories, gallery) =====================
+    TPL["blue-moon-cantina"] = { dims: { kind: "cantina", name: "Blue Moon Cantina", w: 20, d: 24, stories: 2 }, build(b) {
+      shell(b, { wall: "lilac", frontWindows: [-7, -4, 4, 7], doorX: b.cx });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      // stair along west wall; gallery on the north (back) and west sides of the first floor
+      const sx = lx0 + 0.1 + C.stairW / 2, zs = lz0 + 3.0, n = Math.round(H / C.riser), rise = H / n;
+      for (let i = 0; i < n; i++) P(C.stairW, (i + 1) * rise, C.tread, sx, 0, zs + i * C.tread + C.tread / 2, "plankDark", { walk: b.id + ":stair" + i, solid: false });
+      b.stairs.push({ kind: "interior", n, rise, tread: C.tread, x: sx, zStart: zs, zEnd: zs + n * C.tread, top: H });
+      const zEnd = zs + n * C.tread, gy = H - C.slab;
+      P(lx1 - lx0, C.slab, lz1 - (lz1 - 6.5), (lx0 + lx1) / 2, gy, lz1 - 3.25, "plankDark", { walk: b.id + ":gal-n" });
+      P(C.stairW + 0.6, C.slab, lz1 - zEnd, lx0 + (C.stairW + 0.6) / 2, gy, (zEnd + lz1) / 2, "plankDark", { walk: b.id + ":gal-w" });
+      // gallery rails (solid) along the open edges
+      P(lx1 - lx0 - (C.stairW + 0.6), 1.1, 0.15, (lx0 + C.stairW + 0.6 + lx1) / 2, H, lz1 - 6.5, "brass");
+      P(0.15, 1.1, (lz1 - 6.5) - zEnd, lx0 + C.stairW + 0.6, H, (zEnd + lz1 - 6.5) / 2, "brass");
+      // ground floor: bar, stools, stage with piano, tables
+      counter(b.cx + 2, lz1 - 3.2, 12, 1.4); shelf(b.cx + 2, lz1 - 0.9, 12, 0.5, "woodDark");
+      for (let i = 0; i < 6; i++) P(0.5, 0.9, 0.5, b.cx - 2 + i * 1.6, 0, lz1 - 5.2, "woodDark", { solid: false });
+      P(8, 0.8, 4.5, b.cx + 4.5, 0, lz0 + 3.0, "woodDark", { walk: b.id + ":stage" }); P(7.6, 0.12, 4.1, b.cx + 4.5, 0.8, lz0 + 3.0, "coral", { solid: false });
+      P(2.4, 1.3, 1.0, b.cx + 7, 0.8, lz0 + 3.6, "black");
+      P(1.2, 0.4, 2.0, b.cx - 0.1, 0, lz0 + 3.0, "plankDark", { walk: b.id + ":stage-step", solid: false }); // 0.4 m step up to the 0.8 m stage
+      table(b.cx - 2, b.cz - 3, 1.8, 1.8); table(b.cx + 2, b.cz - 0.5, 1.8, 1.8); table(b.cx - 5, b.cz + 1, 1.8, 1.8);
+      for (const [tx, tz] of [[-2, -3], [2, -0.5], [-5, 1]]) { chair(b.cx + tx - 1.5, b.cz + tz); chair(b.cx + tx + 1.5, b.cz + tz); }
+      P(3.0, 0.04, 6, b.cx + 4.5, 0.01, b.cz - 2, "rug", { solid: false });
+      // saloon half-doors (decorative, open)
+      P(1.2, 1.2, 0.08, b.cx - 1.5, 0.9, b.z0 - 0.3, "woodDark", { solid: false }); P(1.2, 1.2, 0.08, b.cx + 1.5, 0.9, b.z0 - 0.3, "woodDark", { solid: false });
+      // roof lounge
+      for (let i = 0; i < 4; i++) P(0.9, 0.5, 0.9, b.cx - 5 + i * 2.5, b.top, b.cz + 3, "coral", { solid: false });
+      b.interior = ["bar with stools", "raised stage and piano", "tables", "first-floor gallery", "roof lounge"];
+      finish(b, "BLUE MOON CANTINA", "#c9b6ff"); } };
+
+    // ===================== 4. MARSHAL'S OFFICE & JAIL (1 story) =====================
+    TPL["marshal-and-jail"] = { dims: { kind: "law", name: "Marshal's Office & Jail", w: 20, d: 22, stories: 1 }, build(b) {
+      shell(b, { wall: "stone", frontWindows: [-7, 7], backWindows: [-6, 6], sideWindows: [-5, 5] });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      wallX(b.cz + 1, lx0, lx1, 0, H - 0.3, 0.4, "stone", [door(b.cx, 2.4)]);
+      counter(b.cx - 5, lz0 + 4, 5, 1.4); table(b.cx + 5, lz0 + 4, 3, 1.4); chair(b.cx + 5, lz0 + 2.6); chair(b.cx - 5, lz0 + 2.6);
+      P(0.3, 2.0, 3.2, lx1 - 0.4, 0, lz0 + 7, "metal"); // gun rack
+      P(0.1, 1.4, 2.2, lx0 + 0.3, 1.0, lz0 + 6, "cream", { solid: false }); // wanted board
+      // three cells in the back room: solid dividers, solid bar rods, one open cell door each
+      const cy0 = b.cz + 4.5, cw = (lx1 - lx0) / 3;
+      for (let c = 1; c < 3; c++) P(0.25, 2.6, lz1 - cy0, lx0 + c * cw, 0, (cy0 + lz1) / 2, "metal");
+      for (let c = 0; c < 3; c++) {
+        const xa = lx0 + c * cw, xb = xa + cw, doorA = xa + cw / 2 - 0.8, doorB = xa + cw / 2 + 0.8;
+        for (let r = xa + 0.2; r < xb - 0.1; r += 0.45) if (r < doorA || r > doorB) P(0.1, 2.5, 0.1, r, 0, cy0, "metal");
+        P(doorA - xa, 0.15, 0.15, (xa + doorA) / 2, 2.45, cy0, "metal", { solid: false }); P(xb - doorB, 0.15, 0.15, (doorB + xb) / 2, 2.45, cy0, "metal", { solid: false });
+        bed(xa + cw / 2, lz1 - 1.6, 1.8, 0.9); P(0.7, 0.55, 0.7, xb - 0.9, 0, cy0 + 1.0, "metal", { solid: false });
+      }
+      b.interior = ["front office", "gun rack", "wanted board", "three-cell jail"];
+      finish(b, "MARSHAL & JAIL", "#d9d9d9"); } };
+
+    // ===================== 5. HAVEN CLINIC & APOTHECARY (1 story) =====================
+    TPL["clinic"] = { dims: { kind: "clinic", name: "Haven Clinic & Apothecary", w: 20, d: 20, stories: 1 }, build(b) {
+      shell(b, { wall: "cream", frontWindows: [-7, -4, 4, 7], backDoor: -6 });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      counter(b.cx - 4, lz0 + 4, 7, 1.2); chair(b.cx + 2, lz0 + 8); chair(b.cx + 4, lz0 + 8); table(b.cx + 7, lz0 + 8, 1.4, 1.4);
+      for (let i = 0; i < 3; i++) shelf(lx0 + 1.5 + i * 3.6, lz1 - 0.8, 3.2, 0.6, "turquoise");
+      for (let i = 0; i < 2; i++) { P(2.0, 0.7, 1.0, b.cx + 3 + i * 4, 0, lz1 - 3, "white", { solid: false }); P(0.08, 2.0, 2.4, b.cx + 1 + i * 4, 0, lz1 - 3, "cream", { solid: false }); }
+      counter(lx1 - 1.2, b.cz, 1.4, 6); P(0.8, 0.6, 0.8, lx1 - 1.2, 1.2, b.cz, "neonMint", { emit: true, solid: false });
+      b.interior = ["reception", "apothecary shelves", "two exam beds with curtains", "lab bench"];
+      finish(b, "HAVEN CLINIC", "#a8ffe8"); } };
+
+    // ===================== 6. ASSAY OFFICE & BANK (1 story, vault) =====================
+    TPL["assay-bank"] = { dims: { kind: "bank", name: "Assay Office & Bank", w: 20, d: 20, stories: 1 }, build(b) {
+      shell(b, { wall: "stone", frontWindows: [-7, -4, 4, 7], backWindows: [-6, 6] });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      counter(b.cx, lz0 + 5, 12, 1.2); // teller counter
+      for (let k = 0; k < 11; k++) P(0.1, 1.3, 0.1, b.cx - 5.5 + k * 1.1, 1.2, lz0 + 5, "brass", { solid: false });
+      // vault: thick walled room in the back-east corner with an open door
+      const vx0 = lx1 - 7, vz0 = lz1 - 7;
+      wallX(vz0, vx0, lx1, 0, H - 0.3, 0.8, "metal", [door(vx0 + 3.2, 2.4)]);
+      wallZ(vx0, vz0, lz1, 0, H - 0.3, 0.8, "metal");
+      for (let i = 0; i < 4; i++) P(0.15, 1.0, 1.4, lx1 - 0.9, 0.2 + (i % 2) * 1.1, vz0 + 1.5 + i * 1.3, "brass", { solid: false });
+      P(0.5, 3.0, 2.4, vx0 + 3.2 - 1.9, 0, vz0 + 0.5, "metal", { solid: false });
+      // assay bench and furnace
+      counter(lx0 + 3, lz1 - 2.5, 6, 1.4); P(1.6, 1.8, 1.6, lx0 + 1.4, 0, lz0 + 8, "metal"); P(1.0, 0.5, 1.0, lx0 + 1.4, 1.8, lz0 + 8, "ember", { emit: true, solid: false });
+      table(b.cx - 3, b.cz - 1, 2.4, 1.2); chair(b.cx - 3, b.cz - 2.6);
+      b.interior = ["teller counter and grille", "walk-in vault", "assay bench and furnace"];
+      finish(b, "ASSAY & BANK", "#ffe28a"); } };
+
+    // ===================== 7. FREIGHT HOUSE (tall hall) =====================
+    TPL["freight-house"] = { dims: { kind: "freight", name: "Freight House", w: 20, d: 24, stories: 1 }, build(b) {
+      shell(b, { wall: "metalWall", frontWindows: [-7, 7], doorX: b.cx, backWindows: [-6, 6], extra: 2.0 });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      for (let i = 0; i < 6; i++) crate(lx0 + 1.5 + (i % 3) * 1.8, lz1 - 1.6 - Math.floor(i / 3) * 1.8, 1.5);
+      for (let i = 0; i < 4; i++) crate(lx1 - 1.5 - (i % 2) * 1.8, lz1 - 1.6 - Math.floor(i / 2) * 1.8, 1.5);
+      crate(lx1 - 1.5, lz1 - 1.6, 1.4, 1.5);
+      P(3.0, 0.2, 3.0, b.cx, 0, b.cz + 2, "metal", { solid: false }); P(0.5, 1.0, 0.5, b.cx + 1.2, 0, b.cz + 2, "metal", { solid: false }); // platform scale
+      counter(lx0 + 2.2, lz0 + 3.5, 3.5, 1.2);
+      P(0.5, 0.5, b.d - 2 * T - 2, b.cx - 3, b.top - 1.4, b.cz, "metal", { solid: false }); P(0.5, 0.5, b.d - 2 * T - 2, b.cx + 3, b.top - 1.4, b.cz, "metal", { solid: false });
+      P(6.5, 0.4, 0.4, b.cx, b.top - 1.5, b.cz, "metal", { solid: false }); P(0.2, 1.4, 0.2, b.cx, b.top - 2.9, b.cz, "metal", { solid: false });
+      b.interior = ["open freight hall", "platform scale", "crate stacks", "overhead gantry rail", "clerk counter"];
+      finish(b, "FREIGHT HOUSE", "#cfd8dc"); } };
+
+    // ===================== 8. HAVEN GARAGE & FORGE (1 story) =====================
+    TPL["garage-forge"] = { dims: { kind: "workshop", name: "Haven Garage & Forge", w: 20, d: 20, stories: 1 }, build(b) {
+      shell(b, { wall: "ember2", frontWindows: [-7, 7], backWindows: [-6, 6], doorX: b.cx });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      P(1.8, 0.9, 1.8, lx0 + 2, 0, lz1 - 2, "metal"); P(1.4, 0.2, 0.8, lx0 + 2, 0.9, lz1 - 2, "metal", { solid: false }); // anvil
+      P(2.6, 1.0, 2.6, lx0 + 5.5, 0, lz1 - 2.2, "metal"); P(1.8, 0.4, 1.8, lx0 + 5.5, 1.0, lz1 - 2.2, "ember", { emit: true, solid: false }); P(1.0, 2.6, 1.0, lx0 + 5.5, 1.0, lz1 - 0.9, "metal");
+      counter(lx1 - 1.0, b.cz + 2, 1.4, 8); counter(b.cx + 5.5, lz0 + 4, 5, 1.2);
+      P(5.4, 1.0, 2.6, b.cx - 1, 0.5, b.cz - 1, "plasma", { solid: false }); P(5.8, 0.5, 3.0, b.cx - 1, 0, b.cz - 1, "metal"); // rover on lift
+      for (let i = 0; i < 3; i++) P(1.2, 1.7, 1.2, lx0 + 1.2, 0, b.cz - 4 + i * 1.7, "fuel");
+      shelf(lx1 - 0.6, lz1 - 3, 0.7, 4, "metal");
+      b.interior = ["anvil and forge", "rover lift bay", "tool benches", "fuel drums"];
+      finish(b, "GARAGE & FORGE", "#ffb36b"); } };
+
+    // ===================== SKYPORT TERMINAL (2 stories, on the apron) =====================
+    TPL["skyport-terminal"] = { dims: { kind: "terminal", name: "Haven Skyport Terminal", w: 24, d: 26, stories: 2 }, build(b) {
+      shell(b, { wall: "metalWall", frontWindows: [-8, -5, 5, 8], sideWindows: [-8, -3, 3, 8], backWindows: [-8, -4, 4, 8], eastSolid: false });
+      // The terminal fronts south like every other building; the apron side (east) is open via a wide gate.
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T;
+      const hole = interiorStair(b, 3.0); floorSlab(b, 1, hole);
+      counter(b.cx + 3, lz0 + 5, 8, 1.2); counter(b.cx + 3, lz1 - 4, 8, 1.2);
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) P(1.6, 0.5, 0.6, b.cx - 4 + c * 2.2, 0, b.cz - 1 + r * 2.0, "coral", { solid: false });
+      P(5, 0.2, 3, b.cx + 6, 0, b.cz + 4, "neonMint", { emit: true, solid: false });
+      for (let i = 0; i < 5; i++) table(b.cx - 3 + i * 2.4, b.cz + 7, 1.4, 1.4, H);
+      bed(b.cx + 4, b.cz - 5, 2.4, 1.6, H);
+      b.interior = ["ticket counters", "departure lounge", "upper observation deck", "roof viewing terrace"];
+      finish(b, "HAVEN SKYPORT", "#8cf2ff"); } };
+
+
+    // ===================== STARLIGHT CASTLE (5 stories + roof, switchback stairs, princesses) =====================
+    TPL["space-castle"] = { dims: { kind: "castle", name: "Starlight Castle", w: 26, d: 26, stories: 5 }, build(b) {
+      shell(b, { wall: "castleStone", frontWindows: [-9, -6, 6, 9], backWindows: [-9, -4.5, 0, 4.5, 9], sideWindows: [-8, -3, 3, 8], noRoof: true, doorWidth: 4.2 });
+      const lx0 = b.x0 + T, lx1 = b.x1 - T, lz0 = b.z0 + T, lz1 = b.z1 - T, n = Math.round(H / C.riser), rise = H / n, sw = C.stairW;
+      // one flight per story, alternating west wall (south->north) and east wall (north->south); every floor has one stair hole
+      for (let s = 0; s < b.stories; s++) {
+        const base = s * H, even = s % 2 === 0;
+        const xc = even ? lx0 + 0.1 + sw / 2 : lx1 - 0.1 - sw / 2, zStart = even ? lz0 + 2 : lz1 - 2, dir = even ? 1 : -1;
+        for (let i = 0; i < n; i++) P(sw, (i + 1) * rise, C.tread, xc, base, zStart + dir * (i * C.tread + C.tread / 2), "stoneDark", { walk: b.id + ":stair" + s + "-" + i, solid: false });
+        const zEnd = zStart + dir * n * C.tread;
+        b.stairs.push({ kind: "interior", n, rise, tread: C.tread, x: xc, zStart, zEnd, top: (s + 1) * H, base, dir });
+        const hole = even ? [lx0, lx0 + sw + 0.5, zStart + 3 * C.tread - 0.3, zEnd] : [lx1 - sw - 0.5, lx1, zEnd, zStart - 3 * C.tread + 0.3];
+        floorSlab(b, s + 1, hole, s + 1 === b.stories ? "roof" : "stoneDark");
+        const fy = (s + 1) * H;   // guard rails around the opening (open edges only)
+        if (even) { P(0.12, 1.1, hole[3] - hole[2], hole[1] + 0.06, fy, (hole[2] + hole[3]) / 2, "gold"); P(hole[1] - hole[0], 1.1, 0.12, (hole[0] + hole[1]) / 2, fy, hole[2] - 0.06, "gold"); }
+        else { P(0.12, 1.1, hole[3] - hole[2], hole[0] - 0.06, fy, (hole[2] + hole[3]) / 2, "gold"); P(hole[1] - hole[0], 1.1, 0.12, (hole[0] + hole[1]) / 2, fy, hole[3] + 0.06, "gold"); }
+      }
+      // F0 grand hall: throne dais, long tables, rugs, chandeliers
+      P(9, 0.45, 5, b.cx, 0, lz1 - 3.2, "stoneDark", { walk: b.id + ":dais" });
+      P(1.6, 1.8, 0.8, b.cx, 0.45, lz1 - 4.8, "gold"); P(2.2, 0.5, 1.2, b.cx, 0.45, lz1 - 4.0, "royal", { solid: false });
+      rug(b.cx, b.cz - 2, 6, 14, "rug"); table(b.cx - 5, b.cz - 3, 1.6, 9); table(b.cx + 5, b.cz - 3, 1.6, 9);
+      for (const dz of [-6, 0, 6]) lampCeil(b.cx, b.cz + dz, H - 0.9);
+      // F1 ballroom, F2 royal chambers, F3 library + observatory, F4 sky terrace
+      rug(b.cx + 3, b.cz, 12, 12, "royal", H);
+      for (let i = 0; i < 3; i++) { table(b.cx - 2 + i * 4, b.cz - 5, 1.8, 1.8, H); table(b.cx - 2 + i * 4, b.cz + 5, 1.8, 1.8, H); }
+      for (const dz of [-6, 0, 6]) lampCeil(b.cx + 3, b.cz + dz, 2 * H - 0.9);
+      for (let i = 0; i < 3; i++) { bed(b.cx - 2 + i * 5, lz1 - 2.5, 2.4, 1.8, 2 * H); bed(b.cx - 2 + i * 5, lz0 + 6, 2.4, 1.8, 2 * H); counter(b.cx + 7, b.cz - 3 + i * 3, 1.2, 1.4, 2 * H); }
+      for (let i = 0; i < 4; i++) { shelf(b.cx - 1 + i * 3.2, lz1 - 0.8, 3, 0.6, "woodDark", 3 * H); shelf(b.cx - 1 + i * 3.2, lz0 + 7, 3, 0.6, "woodDark", 3 * H); }
+      P(1.2, 1.2, 1.2, b.cx + 4, 3 * H, b.cz, "metal"); P(0.3, 2.6, 0.3, b.cx + 4, 3 * H + 1.2, b.cz, "metal", { solid: false });
+      for (let i = 0; i < 4; i++) P(1.8, 0.9, 1.8, b.cx - 3 + i * 3, 4 * H, b.cz - 6, "plant", { solid: false });
+      for (let i = 0; i < 3; i++) P(2.4, 0.5, 0.7, b.cx - 2 + i * 3.5, 4 * H, b.cz + 6, "coral", { solid: false });
+      // roofline: neon trim, merlons, banners, corner turrets
+      P(b.w + 0.9, 0.25, b.d + 0.9, b.cx, b.top + 0.05, b.cz, "neonMint", { emit: true, solid: false });
+      parapet(b, null);
+      for (let k = -5; k <= 5; k++) { P(1.1, 0.9, 0.5, b.cx + k * 2.3, b.top + C.parapet, b.z0 - 0.15, "castleStone", { solid: false }); P(1.1, 0.9, 0.5, b.cx + k * 2.3, b.top + C.parapet, b.z1 + 0.15, "castleStone", { solid: false }); }
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        const tx = b.cx + sx * (b.w / 2 + 2.2), tz = b.cz + sz * (b.d / 2 + 2.2), th = b.top + 6;
+        P(5.2, th, 5.2, tx, 0, tz, "castleStone");
+        for (let r = 0; r < 4; r++) P(5.8 - r * 1.3, 1.4, 5.8 - r * 1.3, tx, th + r * 1.4, tz, "royal", { solid: false });
+        P(0.3, 2.2, 0.3, tx, th + 5.6, tz, "gold", { solid: false }); P(1.4, 0.8, 0.12, tx + 0.8, th + 6.6, tz, "coral", { solid: false });
+      }
+      for (const bx of [-9, 9]) P(2.4, 7, 0.14, b.cx + bx, 6, b.z0 - 0.4, "royal", { solid: false });
+      npcs.push({ kind: "princess", name: "Princess Aurora", x: b.cx - 3, z: b.cz + 2, y: 0, yaw: 3.14, color: 0xff7fc8, lines: ["Welcome to Starlight Castle, traveler. The Dragon-Lizard has been troubling my kingdom.", "A rider who can tame the beast would earn a royal reward."] },
+        { kind: "princess", name: "Princess Nova", x: b.cx + 4, z: b.cz - 3, y: H, yaw: 3.14, color: 0x8fb4ff, lines: ["The ballroom is open to all brave frontier folk!", "Have you seen the Yetis on Frostpeak? Magnificent creatures."] },
+        { kind: "princess", name: "Princess Vega", x: b.cx - 2, z: b.cz + 5, y: 2 * H, yaw: 3.14, color: 0xc88bff, lines: ["My chambers are the finest in the galaxy. Mind the stairs!", "Train tickets are cheap. Adventure is cheaper."] },
+        { kind: "princess", name: "Princess Lyra", x: b.cx + 1, z: b.cz + 6, y: 4 * H, yaw: 3.14, color: 0xffd36e, lines: ["From the sky terrace you can see the whole frontier.", "Bring me news of the dragon and I shall pay you in gold."] });
+      npcs.push({ kind: "guard", name: "Castle Guard", x: b.cx - 3.5, z: b.z0 + 1.2, y: 0, yaw: 3.14, color: 0x9aa5ab, lines: ["Halt! ...Oh, you're welcome. Move along, citizen."], range: 0 }, { kind: "guard", name: "Castle Guard", x: b.cx + 3.5, z: b.z0 + 1.2, y: 0, yaw: 3.14, color: 0x9aa5ab, lines: ["Mind the princesses. They bite. Metaphorically."], range: 0 });
+      b.interior = ["grand hall with throne dais", "ballroom", "royal chambers", "library and observatory", "sky terrace", "roof with turrets"];
+      cur = null; signs.push({ b, text: "STARLIGHT CASTLE", w: 14, h: 1.0, x: b.cx, y: b.top + 0.05, z: b.z0 - 0.31, color: "#ffd1f2" });
+    } };
+
+    if (opts && opts.station) {
+      // One railway-station depot: a single complete building on the plaza, facing the platform.
+      const st = opts.station;
+      instantiate(st.template, { id: st.id + ":depot", lot: "depot", slug: st.template, cx: 0, cz: 40, name: st.buildingName, sign: st.sign });
+      for (const x of [-30, -15, 15, 30]) props.push({ t: "lamp", x, z: 25.5 });
+      for (const [x, z, r] of [[-8, 12, 1.6], [12, 15, 1.6]]) npcs.push({ kind: "passenger", name: "Waiting Passenger", x, z, y: 0, yaw: 3.14, color: 0xd8a45a, range: r, lines: ["Is the train on time?", "I hear Frostpeak has yetis."] });
+      npcs.push({ kind: "citizen", name: "Station Hand", x: 18, z: 30, y: 0, yaw: 0, color: 0x8a5a2b, range: 5, lines: ["Mind the gap.", "Every depot sells something different."] });
+      props.push({ t: "hitch", x: -26, z: 34.4 }, { t: "bench", x: -10, z: 24.2 }, { t: "bench", x: 10, z: 24.2 }, { t: "planter", x: -26, z: 40 }, { t: "planter", x: 26, z: 34 }, { t: "crate", x: 26, z: 52 }, { t: "crate", x: 28, z: 52 });
+    } else if (opts && opts.frostpeak) {
+      // Frostpeak: summit station, alpine village and the Starlight Castle, one flat deck on the mountain ridge.
+      const fp = opts.frostpeak;
+      const inst = (tpl, x, z, name, sign) => instantiate(tpl, { id: fp.id + ":" + tpl, lot: "fp", slug: tpl, cx: x, cz: z, name, sign });
+      inst("clinic", -36, 33, "Alpine Infirmary", "ALPINE INFIRMARY"); inst("assay-bank", 36, 33, "Summit Trading Post", "SUMMIT TRADING");
+      inst("sundown-hotel", -32, 67, "Snowline Lodge", "SNOWLINE LODGE"); inst("blue-moon-cantina", 32, 67, "Ice House Saloon", "ICE HOUSE SALOON");
+      inst("marshal-and-jail", -32, 104, "Ranger Station", "RANGER STATION"); inst("garage-forge", 32, 104, "Ski & Gear Works", "SKI & GEAR");
+      inst("space-castle", 0, 150, "Starlight Castle");
+      for (let x = -56; x <= 56; x += 16) props.push({ t: "lamp", x, z: 47.5 });
+      for (let z = 62; z <= 130; z += 22) { props.push({ t: "lamp", x: 6, z }); props.push({ t: "lamp", x: -6, z }); }
+      for (let z = 18; z <= 172; z += 17) { props.push({ t: "pine", x: -61, z }); props.push({ t: "pine", x: 61, z }); }
+      props.push({ t: "snowman", x: -12, z: 57 }, { t: "snowman", x: 12, z: 99 }, { t: "snowman", x: 8, z: 130 }, { t: "bench", x: -14, z: 24.2 }, { t: "bench", x: 14, z: 24.2 }, { t: "hitch", x: -8, z: 40 });
+      for (const [x, z, r] of [[-22, 48, 7], [22, 48, 7], [-12, 90, 6], [14, 120, 6], [-24, 120, 6], [24, 90, 6]]) npcs.push({ kind: "citizen", name: "Frostpeak Local", x, z, y: 0, yaw: 0, color: 0x6aa5d8, range: r, lines: ["Mind the yetis. They only bite on Tuesdays.", "The train climbs 20 metres in under a minute. Hold your hat.", "That dragon-lizard torches the village every few minutes — lasso it!"] });
+      for (const [x, z] of [[-8, 12], [12, 15]]) npcs.push({ kind: "passenger", name: "Waiting Passenger", x, z, y: 0, yaw: 3.14, color: 0xd8a45a, range: 1.6, lines: ["Cold up here, isn't it?", "I'm heading to the desert towns."] });
+    } else if (opts && opts.dustwater) {
+      // Dustwater: adobe desert bazaar town on the eastern mesa.
+      const dw = opts.dustwater;
+      const inst = (tpl, x, z, name, sign) => instantiate(tpl, { id: dw.id + ":" + tpl, lot: "dw", slug: tpl, cx: x, cz: z, name, sign });
+      inst("blue-moon-cantina", -60, 22, "Dust Devil Saloon", "DUST DEVIL SALOON"); inst("mercantile", -18, 22, "Bazaar & Mercantile", "THE BAZAAR"); inst("sundown-hotel", 18, 22, "Dustwater Hotel", "DUSTWATER HOTEL"); inst("marshal-and-jail", 60, 22, "Sheriff's Adobe", "SHERIFF");
+      inst("clinic", -60, -22, "Sunstone Clinic", "SUNSTONE CLINIC"); inst("assay-bank", -18, -22, "Dune Bank", "DUNE BANK"); inst("freight-house", 18, -22, "Caravan Freight", "CARAVAN FREIGHT"); inst("garage-forge", 60, -22, "Sandwagon Garage", "SANDWAGON GARAGE");
+      for (let x = -76; x <= 76; x += 16) props.push({ t: "lamp", x, z: 6 }, { t: "lamp", x, z: -6 });
+      for (const [x, z] of [[-9, 14], [9, 14], [-9, -14], [9, -14], [-46, 6], [46, -6]]) props.push({ t: "stall", x, z });
+      for (const [x, z] of [[-34, 20], [34, -20], [-34, -20], [34, 20]]) props.push({ t: "palm", x, z });
+      props.push({ t: "well", x: 0, z: 0 }, { t: "hitch", x: -40, z: 7 }, { t: "hitch", x: 40, z: -7 }, { t: "crate", x: -80, z: 3 }, { t: "crate", x: -80, z: -3 });
+      for (const [x, z, r] of [[-30, 0, 8], [30, 0, 8], [-12, 12, 4], [12, -12, 4], [-50, 5, 6], [50, -5, 6], [0, 30, 5], [0, -30, 5]]) npcs.push({ kind: "citizen", name: "Dustwater Local", x, z, y: 0, yaw: 0, color: 0xc2683a, range: r, lines: ["Wagons run the sea road day and night.", "Spices, silk, scrap — the Bazaar has it all.", "Dragon-lizard? Out here we call that weather."] });
+    } else if (opts && opts.trail) {
+      for (let x = -48; x <= 48; x += 16) props.push({ t: "lamp", x, z: 3.4 }, { t: "lamp", x, z: -3.4 });
+      props.push({ t: "milestone", x: -36, z: 3.6 }, { t: "milestone", x: 36, z: 3.6 });
+    } else {
+    // ===================== town lots =====================
+      for (const [lot, tpl] of [["c1r1", "sundown-hotel"], ["c2r1", "mercantile"], ["c3r1", "blue-moon-cantina"], ["c4r1", "marshal-and-jail"], ["c1r2", "clinic"], ["c2r2", "assay-bank"], ["c3r2", "freight-house"], ["c4r2", "garage-forge"]]) {
+        const col = C.cols[lot.slice(0, 2)], row = C.rows[lot.slice(2)];
+        instantiate(tpl, { id: C.id + ":" + lot + ":" + tpl, lot, slug: tpl, cx: (col[0] + col[1]) / 2, cz: (row[0] + row[1]) / 2 });
+      }
+      instantiate("skyport-terminal", { id: C.id + ":skyport:terminal", lot: "sp", slug: "skyport-terminal", cx: 90, cz: 66 });
+
+      // ===================== deck props =====================
+      for (const z of [25.5]) for (let x = -60; x <= 144; x += 16) props.push({ t: "lamp", x, z });
+      for (const z of [33, 71]) for (let x = -62; x <= 70; x += 16) props.push({ t: "lamp", x: x + 4, z: z + 3.2 });
+      for (const x of [-34, 0, 34]) for (let z = 41; z <= 101; z += 20) props.push({ t: "lamp", x: x + 3.2, z });
+      for (let x = -60; x <= 60; x += 24) props.push({ t: "bench", x, z: 24.2 });
+      props.push({ t: "bench", x: 12, z: 24.2 }, { t: "bench", x: -12, z: 24.2 });
+      props.push({ t: "kiosk", x: 12, z: 26, w: 6, d: 4 });
+      props.push({ t: "fountain", x: 0, z: 71 });
+      for (const [x, z] of [[-36, 70], [36, 70], [-36, 34], [36, 34]]) props.push({ t: "planter", x, z });
+      for (let i = 0; i < 8; i++) props.push({ t: "crate", x: 76 + (i % 4) * 1.8, z: 30 + Math.floor(i / 4) * 1.8 });
+      props.push({ t: "hitch", x: -48.6, z: 28.4 }, { t: "hitch", x: 45.5, z: 28.4 }, { t: "hitch", x: 80, z: 33 });
+      props.push({ t: "fuel", x: 80, z: 98 }, { t: "fuel", x: 84, z: 98 }, { t: "fuel", x: 88, z: 98 });
+      for (const [x, z, r] of [[-30, 33, 9], [30, 33, 9], [-30, 71, 9], [30, 71, 9], [0, 50, 2.5], [0, 88, 2.5], [56, 33, 8], [-56, 71, 8]]) npcs.push({ kind: "citizen", name: "Haven Local", x, z, y: 0, yaw: 0, color: 0x42b9b0, range: r, lines: ["The Long Haul stops at Station 0 every few minutes.", "Dragon-lizard's been seen east of Frostpeak. Keep a lasso handy.", "Ride a horse outside, then tie up — they don't like stairs."] });
+      for (const [x, z] of [[-14, 26], [16, 26]]) npcs.push({ kind: "passenger", name: "Waiting Passenger", x, z, y: 0, yaw: 3.14, color: 0xd8a45a, range: 2, lines: ["Waiting on the Long Haul.", "They say the caboose has bunks."] });
+      props.push({ t: "beacon", x: 146, z: 30 });
+
+    }
+
+    return { constants: C, prims, buildings, props, signs, npcs, zoneAt: havenDeckTownZone };
+  }
+
+  // ---- Deck town surface hooks (used by spawn / placement) ----
+  function havenDeckLocalNormal(x, z) {
+    const Rr = CONFIG.planetRadius;
+    return new THREE.Vector3(1, 0, 0).addScaledVector(new THREE.Vector3(0, 0, 1), x / Rr).addScaledVector(new THREE.Vector3(0, 1, 0), z / Rr).normalize();
+  }
+  function havenDeckSpawnLocal() {
+    return havenDeckLocalNormal(0, 33).multiplyScalar(CONFIG.planetRadius + DECK_TOWN.deckTop);
+  }
+  // If a world position is on the deck (and at deck height), return the deck surface sample, else null.
+  function havenDeckSurfaceAt(worldPosition) {
+    if (!planetWorld || !worldPosition) return null;
+    const Rr = CONFIG.planetRadius, b = DECK_TOWN.bounds;
+    const local = planetWorld.worldToLocal(worldPosition.clone());
+    const len = local.length();
+    if (len < Rr + DECK_TOWN.deckTop - 2.5) return null;
+    const n = local.clone().divideScalar(len);
+    const dn = n.x;
+    if (dn < 0.5) return null;
+    const x = Rr * n.z / dn, z = Rr * n.y / dn;
+    if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) return null;
+    const q = planetWorld.getWorldQuaternion(new THREE.Quaternion());
+    return {
+      position: planetWorld.localToWorld(n.clone().multiplyScalar(Rr + DECK_TOWN.deckTop + AVATAR_SOLE_CLEARANCE)),
+      up: n.clone().applyQuaternion(q).normalize(), x, z
+    };
+  }
+
+
+
+  const HAVEN_BOX_FACES = [
+    { n: [1, 0, 0], v: [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]] }, { n: [-1, 0, 0], v: [[-1, -1, 1], [-1, 1, 1], [-1, 1, -1], [-1, -1, -1]] },
+    { n: [0, 1, 0], v: [[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]] }, { n: [0, -1, 0], v: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]] },
+    { n: [0, 0, 1], v: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]] }, { n: [0, 0, -1], v: [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]] }
+  ];
+  // Merge axis-aligned box primitives (planar coords) into one BufferGeometry per material, in the building's local frame.
+  function havenMergeBoxes(list, b) {
+    const out = new Map();
+    for (const p of list) {
+      let a = out.get(p.mat); if (!a) out.set(p.mat, a = { pos: [], nor: [], idx: [] });
+      const hx = p.w / 2, hy = p.h / 2, hz = p.d / 2, cx = p.x - b.cx, cy = p.y + hy, cz = p.z - b.cz;
+      for (const f of HAVEN_BOX_FACES) {
+        const base = a.pos.length / 3;
+        for (const v of f.v) { a.pos.push(cx + v[0] * hx, cy + v[1] * hy, cz + v[2] * hz); a.nor.push(f.n[0], f.n[1], f.n[2]); }
+        a.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    }
+    const geos = new Map();
+    for (const [mat, a] of out) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(a.pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(a.nor, 3)); g.setIndex(a.idx);
+      geos.set(mat, g);
+    }
+    return geos;
+  }
+
+  // Merge boxes given in planet-local space (position + rotation per box) into one BufferGeometry per material.
+  function havenMergeBoxesT(items) {
+    const out = new Map(), v = new THREE.Vector3(), nv = new THREE.Vector3();
+    for (const it of items) {
+      let a = out.get(it.mat); if (!a) out.set(it.mat, a = { pos: [], nor: [], idx: [] });
+      const hx = it.w / 2, hy = it.h / 2, hz = it.d / 2;
+      for (const f of HAVEN_BOX_FACES) {
+        const base = a.pos.length / 3;
+        for (const c of f.v) { v.set(c[0] * hx, c[1] * hy, c[2] * hz).applyQuaternion(it.q).add(it.p); a.pos.push(v.x, v.y, v.z); nv.set(f.n[0], f.n[1], f.n[2]).applyQuaternion(it.q); a.nor.push(nv.x, nv.y, nv.z); }
+        a.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    }
+    const geos = new Map();
+    for (const [mat, a] of out) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(a.pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(a.nor, 3)); g.setIndex(a.idx); geos.set(mat, g); }
+    return geos;
+  }
+  function havenFlushMerged(ctx, items, name) {
+    const { root, M } = ctx;
+    for (const [matKey, geometry] of havenMergeBoxesT(items)) { const m = new THREE.Mesh(geometry, M[matKey] || M.stucco); m.name = ctx.S.id + ":" + name + ":" + matKey; m.castShadow = false; m.receiveShadow = true; m.matrixAutoUpdate = false; m.updateMatrix(); root.add(m); }
+  }
+  function havenDeckRails(ctx, runs) {
+    const { root, put, mesh, boxGeo, frameAt } = ctx;
+    const proxyMat = ctx.proxyMat || (ctx.proxyMat = new THREE.MeshBasicMaterial({ visible: false }));
+    function span(a, b2, step2) { const pts = [a]; for (let v = a + step2; v < b2 - 0.01; v += step2) pts.push(v); pts.push(b2); return pts; }
+    const items = [], tmp = new THREE.Vector3();
+    const addBox = (f, mat, w, h, d, ox, oy, oz) => { items.push({ mat, w, h, d, q: f.quaternion, p: tmp.set(ox, oy, oz).applyQuaternion(f.quaternion).add(f.position).clone() }); };
+    for (const [alongX, fixed, a, b2] of runs) {
+      const pts = span(a, b2, 6);
+      for (let k = 0; k < pts.length - 1; k++) {
+        const s = pts[k], e = pts[k + 1], mid = (s + e) / 2, len = e - s;
+        const x = alongX ? mid : fixed, z = alongX ? fixed : mid, f = frameAt(x, z, 0);
+        addBox(f, "railing", alongX ? len : 0.12, 1.1, alongX ? 0.12 : len, 0, 0.55, 0);
+        addBox(f, "brass", alongX ? len : 0.2, 0.1, alongX ? 0.2 : len, 0, 1.15, 0);
+        addBox(f, "metal", 0.2, 1.25, 0.2, alongX ? -len / 2 : 0, 0.62, alongX ? 0 : -len / 2);
+        const g = new THREE.Group(); put(g, x, z, 0);
+        mesh(g, boxGeo(alongX ? len : 0.12, 1.1, alongX ? 0.12 : len), proxyMat, 0, 0.55, 0, { solid: true });
+        root.add(g);
+      }
+    }
+    havenFlushMerged(ctx, items, "rails");
+  }
+  function havenDeckProps(ctx) {
+    const { root, spec, M, put, mesh, boxGeo, cylGeo } = ctx;
+    const lampItems = [], lt = new THREE.Vector3(), proxyMat = ctx.proxyMat || (ctx.proxyMat = new THREE.MeshBasicMaterial({ visible: false }));
+    for (const pr of spec.props) {
+      if (pr.t === "lamp") {
+        const f = ctx.frameAt(pr.x, pr.z, 0);
+        lampItems.push({ mat: "metal", w: 0.22, h: 4.2, d: 0.22, q: f.quaternion, p: lt.set(0, 2.1, 0).applyQuaternion(f.quaternion).add(f.position).clone() }, { mat: "lamp", w: 0.5, h: 0.5, d: 0.5, q: f.quaternion, p: lt.set(0, 4.4, 0).applyQuaternion(f.quaternion).add(f.position).clone() });
+        const lg = new THREE.Group(); put(lg, pr.x, pr.z, 0); mesh(lg, boxGeo(0.22, 4.2, 0.22), proxyMat, 0, 2.1, 0, { solid: true }); root.add(lg);
+        continue;
+      }
+      const g = new THREE.Group(); put(g, pr.x, pr.z, 0); root.add(g);
+      if (pr.t === "bench") { mesh(g, boxGeo(2.2, 0.5, 0.6), M.woodDark, 0, 0.25, 0); mesh(g, boxGeo(2.2, 0.6, 0.1), M.woodDark, 0, 0.8, -0.3); }
+      else if (pr.t === "kiosk") { mesh(g, boxGeo(pr.w, 3.2, pr.d), M.turquoise, 0, 1.6, 0, { solid: true }); mesh(g, boxGeo(pr.w + 0.6, 0.3, pr.d + 0.6), M.trim, 0, 3.35, 0); mesh(g, boxGeo(pr.w * 0.6, 1.0, 0.1), M.glass, 0, 1.7, -pr.d / 2 - 0.03); }
+      else if (pr.t === "fountain") { mesh(g, cylGeo(3.4, 3.4, 0.8, 16), M.stone, 0, 0.4, 0, { solid: true }); mesh(g, cylGeo(2.9, 2.9, 0.06, 16), M.water, 0, 0.82, 0); mesh(g, cylGeo(0.5, 0.7, 2.2, 8), M.stone, 0, 1.1, 0, { solid: true }); mesh(g, new THREE.SphereGeometry(0.6, 8, 6), M.water, 0, 2.5, 0); }
+      else if (pr.t === "planter") { mesh(g, boxGeo(3, 0.9, 3), M.woodDark, 0, 0.45, 0, { solid: true }); mesh(g, new THREE.SphereGeometry(1.1, 8, 6), M.plant, 0, 1.4, 0); }
+      else if (pr.t === "crate") { mesh(g, boxGeo(1.5, 1.5, 1.5), M.crate, 0, 0.75, 0, { solid: true }); }
+      else if (pr.t === "fuel") { mesh(g, cylGeo(1.3, 1.3, 3.4, 12), M.fuel, 0, 1.7, 0, { solid: true }); }
+      else if (pr.t === "pine") { mesh(g, cylGeo(0.25, 0.35, 1.6, 6), M.woodDark, 0, 0.8, 0); for (let k = 0; k < 3; k++) mesh(g, new THREE.ConeGeometry(2.0 - k * 0.5, 2.2, 7), M.pine, 0, 2.2 + k * 1.2, 0); mesh(g, new THREE.ConeGeometry(1.2, 0.5, 7), M.snowWhite, 0, 5.1, 0); }
+      else if (pr.t === "snowman") { mesh(g, new THREE.SphereGeometry(0.85, 8, 6), M.snowWhite, 0, 0.85, 0, { solid: true }); mesh(g, new THREE.SphereGeometry(0.6, 8, 6), M.snowWhite, 0, 2.1, 0); mesh(g, new THREE.SphereGeometry(0.4, 8, 6), M.snowWhite, 0, 2.95, 0); mesh(g, cylGeo(0.3, 0.3, 0.4, 8), M.black, 0, 3.45, 0); }
+      else if (pr.t === "stall") { for (const sx of [-1.4, 1.4]) mesh(g, boxGeo(0.12, 2.4, 0.12), M.woodDark, sx, 1.2, 0); mesh(g, boxGeo(3.4, 0.12, 2.4), M.awning, 0, 2.5, 0); mesh(g, boxGeo(3.0, 0.9, 0.9), M.woodDark, 0, 0.45, 0.3, { solid: true }); mesh(g, boxGeo(2.4, 0.3, 0.6), M.sand, 0, 1.05, 0.3); }
+      else if (pr.t === "palm") { mesh(g, cylGeo(0.2, 0.3, 4.2, 6), M.woodDark, 0, 2.1, 0, { solid: true }); for (let k = 0; k < 5; k++) { const leaf = mesh(g, boxGeo(0.35, 0.08, 2.4), M.plant, Math.sin(k * 1.26) * 1.0, 4.3, Math.cos(k * 1.26) * 1.0); leaf.rotation.y = k * 1.26; leaf.rotation.x = 0.35; } }
+      else if (pr.t === "well") { mesh(g, cylGeo(1.4, 1.4, 1.0, 12), M.stone, 0, 0.5, 0, { solid: true }); mesh(g, cylGeo(1.1, 1.1, 0.06, 12), M.water, 0, 1.0, 0); for (const sx of [-1, 1]) mesh(g, boxGeo(0.15, 2.4, 0.15), M.woodDark, sx * 1.2, 1.9, 0); mesh(g, boxGeo(3.0, 0.15, 1.6), M.awning, 0, 3.1, 0); }
+      else if (pr.t === "milestone") { mesh(g, boxGeo(0.5, 1.2, 0.3), M.stone, 0, 0.6, 0); }
+      else if (pr.t === "hitch") { mesh(g, boxGeo(4, 0.12, 0.12), M.woodDark, 0, 1.0, 0); for (const sx of [-1.9, 1.9]) mesh(g, boxGeo(0.16, 1.2, 0.16), M.woodDark, sx, 0.6, 0); }
+      else if (pr.t === "beacon") { mesh(g, cylGeo(0.25, 0.4, 14, 6), M.metal, 0, 7, 0, { solid: true }); mesh(g, new THREE.OctahedronGeometry(1.2, 0), M.lamp, 0, 14.6, 0); }
+    }
+    havenFlushMerged(ctx, lampItems, "lamps");
+  }
+
+  let havenDeckTownInfo = null;
+  // Generic deck site builder. S = { id, d0, ax, az, deckTop, deckDepth, cell, bounds, zoneAt, zoneColor, spec, rails(ctx), pileGrid(ctx), extras(ctx) }.
+  // Used for the Haven deck town and for every railway-station depot deck, so both share one tested code path.
+  function buildDeckSite(world, S) {
+    const C = S, Rr = CONFIG.planetRadius, spec = S.spec, B = S.bounds;
+    const d0 = S.d0.clone(), ax = S.ax.clone(), az = S.az.clone();
+    const root = new THREE.Group();
+    root.name = S.id;
+    world.add(root);
+    const basis = new THREE.Matrix4();
+    function normalAt(x, z) { return d0.clone().addScaledVector(ax, x / Rr).addScaledVector(az, z / Rr).normalize(); }
+    // Conformal frame at planar (x,z); y is metres above the deck top. Local +X = along track, +Y = radial, +Z = north.
+    function frameAt(x, z, y) {
+      const n = normalAt(x, z);
+      const xa = ax.clone().addScaledVector(n, -ax.dot(n)).normalize();
+      const za = new THREE.Vector3().crossVectors(xa, n).normalize();
+      const quaternion = new THREE.Quaternion().setFromRotationMatrix(basis.makeBasis(xa, n, za));
+      return { n, position: n.clone().multiplyScalar(Rr + C.deckTop + (y || 0)), quaternion };
+    }
+    function put(obj, x, z, y) { const f = frameAt(x, z, y); obj.position.copy(f.position); obj.quaternion.copy(f.quaternion); return obj; }
+    function reg(obj, id, kind, name, metadata) {
+      try {
+        WorldService.registerEntity(obj, { id, kind, name, tags: [S.id, kind], metadata: metadata || {}, persistence: "session" });
+      } catch (error) { console.warn("[Kepler Reach] Deck registration failed:", id, error); }
+    }
+
+    // ---- materials ----
+    const M = {};
+    const palette = { stucco: 0xe7d8b8, coral: 0xe87965, turquoise: 0x42b9b0, lilac: 0xa58bc7, cream: 0xf0d9a5, stone: 0x8a8d92, metalWall: 0x9aa5ab, ember2: 0xc2703c, wood: 0x8a5737, woodDark: 0x493126, plankDark: 0x5c4030, brass: 0xc69a4e, metal: 0x59636a, trim: 0x34434a, roof: 0x6b4a42, crate: 0x9a7040, barrel: 0x7a5538, plant: 0x55bc7a, rug: 0xb04a4a, white: 0xe8eef0, black: 0x181a1e, fuel: 0xc9342b, pile: 0x3b3128, castleStone: 0xb7b2c9, stoneDark: 0x6d6682, gold: 0xe0b840, royal: 0x7b3fa8, snowWhite: 0xf4fbff, pine: 0x2f6b4a, iceBlue: 0xa7d8f0, sand: 0xd9bf8e, awning: 0xc94c4c, awning2: 0xf2e9d8 };
+    for (const k of Object.keys(palette)) M[k] = makeMaterial(S.palette && S.palette[k] !== undefined ? S.palette[k] : palette[k], { roughness: 0.86, metalness: (k === "brass" || k === "metal" || k === "gold") ? 0.5 : 0.08 });
+    M.glass = new THREE.MeshStandardMaterial({ color: 0x8ce5dc, emissive: 0x286f75, emissiveIntensity: 0.3, metalness: 0.2, roughness: 0.2, transparent: true, opacity: 0.5 });
+    M.railing = new THREE.MeshStandardMaterial({ color: 0xcfe9f0, transparent: true, opacity: 0.25, roughness: 0.2 });
+    M.neonMint = new THREE.MeshBasicMaterial({ color: 0x7dffd1 });
+    M.ember = new THREE.MeshBasicMaterial({ color: 0xff7a2a });
+    M.plasma = new THREE.MeshBasicMaterial({ color: 0x42dfff });
+    M.lamp = new THREE.MeshBasicMaterial({ color: 0xffd18b });
+    M.water = new THREE.MeshStandardMaterial({ color: 0x3fb7c9, transparent: true, opacity: 0.8, roughness: 0.2 });
+    const geo = new Map();
+    function boxGeo(w, h, d) { const k = "b" + w.toFixed(3) + "|" + h.toFixed(3) + "|" + d.toFixed(3); let g = geo.get(k); if (!g) { g = new THREE.BoxGeometry(w, h, d); geo.set(k, g); } return g; }
+    function cylGeo(rt, rb, h, s) { const k = "c" + rt + "|" + rb + "|" + h + "|" + s; let g = geo.get(k); if (!g) { g = new THREE.CylinderGeometry(rt, rb, h, s); geo.set(k, g); } return g; }
+    function mesh(parent, g, mat, x, y, z, flags) {
+      const m = new THREE.Mesh(g, mat); m.position.set(x, y, z);
+      if (flags && flags.solid) m.userData.krSolidCollider = true;
+      if (flags && flags.walk) m.userData.krWalkableSurface = flags.walk;
+      parent.add(m); return m;
+    }
+
+    // ---- deck surface: one conformal mesh, zoned vertex colours ----
+    const zoneColor = S.zoneColor;
+    const tri = [], col = [];
+    const tint = new THREE.Color();
+    function pt(x, z, y) { return normalAt(x, z).multiplyScalar(Rr + C.deckTop + y); }
+    function push3(a, b2, c, color) { for (const p of [a, b2, c]) { tri.push(p.x, p.y, p.z); col.push(color.r, color.g, color.b); } }
+    const nx = (B.x1 - B.x0) / C.cell, nz = (B.z1 - B.z0) / C.cell;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+      const x0 = B.x0 + i * C.cell, z0 = B.z0 + j * C.cell, x1 = x0 + C.cell, z1 = z0 + C.cell;
+      const zone = S.zoneAt(x0 + C.cell / 2, z0 + C.cell / 2) || "lot";
+      const h = ((i * 73856093) ^ (j * 19349663)) >>> 0;
+      tint.setHex(zoneColor[zone] || 0x9a7f5a).multiplyScalar(0.94 + 0.06 * ((h % 97) / 97));
+      const a = pt(x0, z0, 0), b2 = pt(x1, z0, 0), c = pt(x1, z1, 0), d = pt(x0, z1, 0);
+      push3(a, d, c, tint); push3(a, c, b2, tint);
+    }
+    const topGeometry = new THREE.BufferGeometry();
+    topGeometry.setAttribute("position", new THREE.Float32BufferAttribute(tri, 3));
+    topGeometry.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    topGeometry.computeVertexNormals();
+    const deckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.02, flatShading: true, side: THREE.DoubleSide });
+    const deck = new THREE.Mesh(topGeometry, deckMat);
+    deck.name = C.id + ":deck";
+    deck.receiveShadow = true;
+    deck.userData.krWalkableSurface = C.id + ":deck";
+    if (!S.skipDeckReg) deck.userData.krWorldId = C.id + ":deck";
+    root.add(deck);
+    // underside and skirt (visual only)
+    const hullTri = [], hullCol = [], hullColor = new THREE.Color(0x3b3128);
+    const hp = (x, z, y) => pt(x, z, y);
+    const under = -C.deckDepth, step = 10;
+    for (let x = B.x0; x < B.x1; x += step) for (let z = B.z0; z < B.z1; z += step) {
+      const xe = Math.min(x + step, B.x1), ze = Math.min(z + step, B.z1);
+      const a = hp(x, z, under), b2 = hp(xe, z, under), c = hp(xe, ze, under), d = hp(x, ze, under);
+      for (const p of [a, c, d, a, b2, c]) { hullTri.push(p.x, p.y, p.z); hullCol.push(hullColor.r, hullColor.g, hullColor.b); }
+    }
+    const skirt = (xa, za, xb, zb) => { const a = hp(xa, za, 0), b2 = hp(xb, zb, 0), c = hp(xb, zb, under), d = hp(xa, za, under); for (const p of [a, b2, c, a, c, d]) { hullTri.push(p.x, p.y, p.z); hullCol.push(hullColor.r, hullColor.g, hullColor.b); } };
+    for (let x = B.x0; x < B.x1; x += 2) { skirt(x, B.z0, x + 2, B.z0); skirt(x, B.z1, x + 2, B.z1); }
+    for (let z = B.z0; z < B.z1; z += 2) { skirt(B.x0, z, B.x0, z + 2); skirt(B.x1, z, B.x1, z + 2); }
+    const hullGeometry = new THREE.BufferGeometry();
+    hullGeometry.setAttribute("position", new THREE.Float32BufferAttribute(hullTri, 3));
+    hullGeometry.setAttribute("color", new THREE.Float32BufferAttribute(hullCol, 3));
+    hullGeometry.computeVertexNormals();
+    const hull = new THREE.Mesh(hullGeometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true, side: THREE.DoubleSide }));
+    hull.name = C.id + ":hull"; root.add(hull);
+
+    // ---- buildings ----
+    const groups = new Map();
+    for (const b of spec.buildings) {
+      const g = new THREE.Group(); g.name = b.id; put(g, b.cx, b.cz, 0); root.add(g); groups.set(b, g);
+    }
+    // Static visuals are merged per building and material (a handful of draw calls instead of ~100 per building);
+    // solid / walkable primitives keep an invisible box proxy so colliders and support rays behave exactly as before.
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    const byBuilding = new Map();
+    for (const p of spec.prims) { let l = byBuilding.get(p.b); if (!l) byBuilding.set(p.b, l = []); l.push(p); }
+    for (const [b, list] of byBuilding) {
+      const g = groups.get(b);
+      for (const [matKey, geometry] of havenMergeBoxes(list, b)) {
+        const vm = new THREE.Mesh(geometry, M[matKey] || M.stucco); vm.castShadow = matKey !== "glass"; vm.receiveShadow = true; vm.name = b.id + ":" + matKey; vm.matrixAutoUpdate = false; vm.updateMatrix(); g.add(vm);
+      }
+      for (const p of list) {
+        if (!p.solid && !p.walk) continue;
+        const m = new THREE.Mesh(boxGeo(p.w, p.h, p.d), proxyMat);
+        m.position.set(p.x - b.cx, p.y + p.h / 2, p.z - b.cz);
+        if (p.solid) m.userData.krSolidCollider = true;
+        if (p.walk) m.userData.krWalkableSurface = p.walk;
+        m.matrixAutoUpdate = false; m.updateMatrix(); g.add(m);
+      }
+    }
+    for (const s of spec.signs) {
+      const cv = document.createElement("canvas"); cv.width = 1024; cv.height = Math.max(64, Math.round(1024 * s.h / s.w));
+      const cx2 = cv.getContext("2d");
+      cx2.fillStyle = "#2a1d17"; cx2.fillRect(0, 0, cv.width, cv.height);
+      cx2.strokeStyle = s.color; cx2.lineWidth = 8; cx2.strokeRect(6, 6, cv.width - 12, cv.height - 12);
+      cx2.fillStyle = s.color; cx2.font = "bold " + Math.round(cv.height * 0.6) + "px Georgia, serif"; cx2.textAlign = "center"; cx2.textBaseline = "middle";
+      cx2.fillText(s.text, cv.width / 2, cv.height / 2 + 3, cv.width - 40);
+      const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(s.w, s.h), new THREE.MeshBasicMaterial({ map: tex }));
+      plane.rotation.y = Math.PI;
+      plane.position.set(s.x - s.b.cx, s.y + s.h / 2, s.z - s.b.cz);
+      groups.get(s.b).add(plane);
+    }
+
+    // ---- piles (instanced) ----
+    const pileGeo = new THREE.CylinderGeometry(0.45, 0.55, 1, 8);
+    const pilePts = S.pileGrid ? S.pileGrid({ B, C }) : [];
+    const pileTop = C.deckTop - C.deckDepth + 0.1, up0 = new THREE.Vector3(0, 1, 0);
+    const pileMats = [];
+    for (const [x, z] of pilePts) {
+      const n = normalAt(x, z), ground = terrainProfile(n.x, n.y, n.z).elevation;
+      const top = (S.pileTopAt ? S.pileTopAt(x, z, pileTop) : pileTop);
+      if (ground > top - 0.5) continue;
+      const bottom = ground - 0.4, len = top - bottom;
+      pileMats.push(new THREE.Matrix4().compose(n.clone().multiplyScalar(Rr + bottom + len / 2), new THREE.Quaternion().setFromUnitVectors(up0, n), new THREE.Vector3(1, len, 1)));
+    }
+    const piles = new THREE.InstancedMesh(pileGeo, M.pile, pileMats.length);
+    pileMats.forEach((m4, i) => piles.setMatrixAt(i, m4));
+    piles.instanceMatrix.needsUpdate = true; piles.frustumCulled = false; piles.name = C.id + ":piles";
+    root.add(piles);
+
+    const ctx = { root, d0, ax, az, S, C, B, Rr, spec, groups, M, normalAt, frameAt, put, reg, mesh, boxGeo, cylGeo, deck, pileMats, up0, THREE };
+    if (S.rails) S.rails(ctx);
+    if (S.extras) S.extras(ctx);
+    if (S.kit) S.kit(ctx);
+
+    // ---- registry ----
+    for (const b of spec.buildings) reg(groups.get(b), b.id, "building", b.name, { lot: b.lot, buildingKind: b.kind, stories: b.stories, roofTopM: Number(b.top.toFixed(2)), interior: b.interior, footprintM: [b.w, b.d], rooftopAccess: "exterior stair on east side" });
+    if (!S.skipDeckReg) reg(deck, C.id + ":deck", "terrain-deck", (S.rootName || S.id) + " Deck", { deckTopM: C.deckTop, boundsM: { x: [B.x0, B.x1], z: [B.z0, B.z1] }, frame: "rail-aligned gnomonic frame (X along track, Z north)" });
+    reg(root, S.id, S.rootKind || "settlement-district", S.rootName || S.id, Object.assign({ buildings: spec.buildings.map(b => b.id), deckTopM: C.deckTop }, S.rootMeta ? S.rootMeta(ctx) : {}));
+    return { root, deck, buildings: spec.buildings.map(b => ({ id: b.id, name: b.name, lot: b.lot, stories: b.stories })), primitiveCount: spec.prims.length, pileCount: pileMats.length, stairInfo: ctx.stairInfo || null };
+  }
+
+  function createHavenDeckTown(world) {
+    const spec = havenDeckTownSpec();
+    const pier = { x0: -14, x1: 14, z1: 152 };
+    const S = Object.assign({}, DECK_TOWN, {
+      d0: new THREE.Vector3(1, 0, 0), ax: new THREE.Vector3(0, 0, 1), az: new THREE.Vector3(0, 1, 0),
+      zoneAt: havenDeckTownZone, zoneColor: { promenade: 0xb89f7a, "harbor-front": 0xb89f7a, street: 0x4a4d56, lot: 0x9a7f5a, apron: 0x66717a },
+      spec, rootName: "Haven Deck Town",
+      rootMeta: (ctx) => ({ streets: { eastWest: DECK_TOWN.streetsZ, northSouth: DECK_TOWN.streetsX }, lots: Object.keys(DECK_TOWN.cols).length * Object.keys(DECK_TOWN.rows).length, datum: "flush with Station 0 platform top" }),
+      pileGrid: ({ B }) => {
+        const pts = [];
+        for (let x = B.x0 + 4; x <= B.x1 - 2; x += 12) for (let z = B.z0 + 4; z <= B.z1 - 2; z += 12) pts.push([x, z]);
+        for (let x = -20; x <= 20; x += 10) { pts.push([x, 18.5]); pts.push([x, 5.5]); }
+        for (let x = pier.x0 + 2; x <= pier.x1 - 2; x += 8) for (let z = 124; z <= pier.z1 - 2; z += 8) pts.push([x, z]);
+        return pts;
+      },
+      pileTopAt: (x, z, deckPileTop) => (z > 118 ? DECK_TOWN.pierTop - 0.5 + 0.1 : deckPileTop),
+      kit: (ctx) => {
+        havenKitRegisterSite(ctx, "haven-town", spec.buildings.map(b => ({ x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, name: b.name })), { town: true, name: "Haven Deck Town" });
+        havenSpawnNPCs(ctx, spec.npcs, "haven-town");
+        havenSpawnHorses(ctx, "haven-town", [{ x: -50, z: 27.3, yaw: 3.3, coat: 0 }, { x: -47.2, z: 27.3, yaw: 2.9, coat: 1 }, { x: 44, z: 27.3, yaw: 3.4, coat: 2 }, { x: 47, z: 27.3, yaw: 3.0, coat: 3 }, { x: 80, z: 31.2, yaw: 3.2, coat: 4 }]);
+      },
+      extras: (ctx) => {
+        const { root, C, B, Rr, spec, M, normalAt, frameAt, put, reg, mesh, boxGeo, cylGeo, up0 } = ctx;
+        havenDeckRails(ctx, [[true, B.z0 + 0.1, B.x0, -23], [true, B.z0 + 0.1, 23, B.x1], [true, B.z1 - 0.1, B.x0, -3], [true, B.z1 - 0.1, 3, B.x1], [false, B.x0 + 0.1, B.z0, B.z1], [false, B.x1 - 0.1, B.z0, B.z1]]);
+    // ---- street markings (instanced) ----
+    const dashGeo = new THREE.BoxGeometry(2, 0.03, 0.25), dashMat = new THREE.MeshBasicMaterial({ color: 0xe8d27a });
+    const dashAlong = [], dashAcross = [];
+    for (const zc of [33, 71]) for (let x = -66; x <= 70; x += 4) { const f = frameAt(x, zc, 0.03); dashAlong.push(new THREE.Matrix4().compose(f.position, f.quaternion, new THREE.Vector3(1, 1, 1))); }
+    for (const xc of [-34, 0, 34, 68]) for (let z = 34; z <= 110; z += 4) {
+      if (Math.abs(z - 33) < 6 || Math.abs(z - 71) < 6) continue;
+      const f = frameAt(xc, z, 0.03); const q = f.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(up0, Math.PI / 2));
+      dashAcross.push(new THREE.Matrix4().compose(f.position, q, new THREE.Vector3(1, 1, 1)));
+    }
+    for (const list of [dashAlong, dashAcross]) {
+      const im = new THREE.InstancedMesh(dashGeo, dashMat, list.length); list.forEach((m4, i) => im.setMatrixAt(i, m4));
+      im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; root.add(im);
+    }
+
+    // ---- skyport pads ----
+    for (const pd of C.pads) {
+      const g = new THREE.Group(); g.name = C.id + ":" + pd.id; put(g, pd.x, pd.z, 0.03);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(pd.r, 40), new THREE.MeshStandardMaterial({ color: 0x56626a, roughness: 0.9 })); disc.rotation.x = -Math.PI / 2; g.add(disc);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(pd.r - 0.9, pd.r - 0.3, 40), new THREE.MeshBasicMaterial({ color: 0xffd18b, side: THREE.DoubleSide })); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; g.add(ring);
+      const hm = new THREE.MeshBasicMaterial({ color: 0xffd18b });
+      mesh(g, boxGeo(0.7, 0.03, 5), hm, -1.6, 0.03, 0); mesh(g, boxGeo(0.7, 0.03, 5), hm, 1.6, 0.03, 0); mesh(g, boxGeo(3.9, 0.03, 0.7), hm, 0, 0.03, 0);
+      root.add(g);
+      reg(g, C.id + ":" + pd.id, "landing-pad", "Skyport " + pd.id.toUpperCase(), { radiusM: pd.r, surface: "deck" });
+    }
+
+        havenDeckProps(ctx);
+    // Station 0 depot gantry (sign posts + beam) on the promenade
+    { const g = new THREE.Group(); put(g, 0, 25.5, 0); root.add(g);
+      mesh(g, boxGeo(0.4, 5.5, 0.4), M.metal, -7, 2.75, 0, { solid: true }); mesh(g, boxGeo(0.4, 5.5, 0.4), M.metal, 7, 2.75, 0, { solid: true });
+      const cv = document.createElement("canvas"); cv.width = 1024; cv.height = 128; const c2 = cv.getContext("2d");
+      c2.fillStyle = "#2a1d17"; c2.fillRect(0, 0, 1024, 128); c2.strokeStyle = "#ffd92f"; c2.lineWidth = 8; c2.strokeRect(6, 6, 1012, 116);
+      c2.fillStyle = "#ffd92f"; c2.font = "bold 70px Georgia, serif"; c2.textAlign = "center"; c2.textBaseline = "middle"; c2.fillText("HAVEN DEPOT  \u2022  STATION 0", 512, 68, 980);
+      const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+      const sp = new THREE.Mesh(new THREE.PlaneGeometry(14, 1.75), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })); sp.position.set(0, 5.0, 0); g.add(sp);
+    }
+
+    // ---- harbor stairs and pier ----
+    const drop = C.deckTop - C.pierTop, nSteps = Math.ceil(drop / C.riser), rise = drop / nSteps, runLen = nSteps * C.tread;
+    { const g = new THREE.Group(); g.name = C.id + ":harbor-stairs"; put(g, 0, B.z1, 0); root.add(g);
+      for (let i = 0; i < nSteps; i++) mesh(g, boxGeo(3.2, 0.3, C.tread), M.wood, 0, -(i + 1) * rise - 0.15, (i + 0.5) * C.tread, { walk: C.id + ":harbor-step" + i });
+      for (const sx of [-1.7, 1.7]) mesh(g, boxGeo(0.12, 1.1, runLen), M.railing, sx, 0.55 - drop / 2, runLen / 2, { solid: true });
+      reg(g, C.id + ":harbor-stairs", "stairs", "Harbor Stairs", { steps: nSteps, riseM: Number(rise.toFixed(3)), fromDeckTopM: C.deckTop, toPierTopM: C.pierTop }); }
+    const pierZ0 = B.z1 + runLen, pierZ1 = pier.z1;
+    { const g = new THREE.Group(); g.name = C.id + ":pier"; put(g, 0, (pierZ0 + pierZ1) / 2, C.pierTop - C.deckTop); root.add(g);
+      const pw = pier.x1 - pier.x0, pd2 = pierZ1 - pierZ0;
+      mesh(g, boxGeo(pw, 0.5, pd2), M.wood, 0, -0.25, 0, { solid: true, walk: C.id + ":pier" });
+      for (const sx of [pier.x0 + 0.1, pier.x1 - 0.1]) mesh(g, boxGeo(0.12, 1.1, pd2), M.railing, sx, 0.55, 0, { solid: true });
+      mesh(g, boxGeo(pw, 1.1, 0.12), M.railing, 0, 0.55, pd2 / 2 - 0.1, { solid: true });
+      for (let k = 0; k < 6; k++) { mesh(g, cylGeo(0.25, 0.3, 0.7, 8), M.black, k % 2 ? 11.5 : -11.5, 0.35, -pd2 / 2 + 3 + k * 4.5, { solid: true }); }
+      for (let k = 0; k < 4; k++) mesh(g, boxGeo(1.4, 1.4, 1.4), M.crate, -9 + (k % 2) * 1.5, 0.7, pd2 / 2 - 3 - Math.floor(k / 2) * 1.5, { solid: true });
+      mesh(g, boxGeo(0.5, 5, 0.5), M.metal, 0, 2.5, pd2 / 2 - 0.6, { solid: true }); mesh(g, new THREE.SphereGeometry(0.4, 8, 6), M.lamp, 0, 5.2, pd2 / 2 - 0.6);
+      // two moored skiffs just off the pier edges (water surface is at planetRadius - 0.85)
+      for (const sx of [-1, 1]) {
+        const skiff = new THREE.Group(); skiff.position.set(sx * (pw / 2 + 2.4), -(0.85 + C.pierTop), -pd2 / 2 + 12); g.add(skiff);
+        mesh(skiff, boxGeo(3.2, 1.2, 11), M.turquoise, 0, 0, 0, { solid: true }); mesh(skiff, boxGeo(2.6, 0.2, 10), M.cream, 0, 0.65, 0); mesh(skiff, boxGeo(2.2, 1.6, 2.6), M.white, 0, 1.4, 2.2, { solid: true });
+      }
+      reg(g, C.id + ":pier", "dock", "Harbor Pier", { topM: C.pierTop, widthM: pw, lengthM: pd2, access: "harbor stairs from Depot Avenue" }); }
+
+
+      }
+    });
+    havenDeckTownInfo = buildDeckSite(world, S);
+    return havenDeckTownInfo;
+  }
+
+  // ---- Railway-station depot deck: conformal platform + plaza + one complete depot building + stairs to the ground ----
+  const HAVEN_STATION_TEMPLATES = Object.freeze({
+    "rail depot": "mercantile", "saloon": "blue-moon-cantina", "ranch market": "mercantile", "sheriff and jail": "marshal-and-jail",
+    "brothel, cabaret and adult entertainment": "blue-moon-cantina", "spaceport and freight transfer": "freight-house", "mining": "garage-forge",
+    "truck stop": "garage-forge", "pharmacy and chemical works": "clinic", "outlaw exchange": "assay-bank", "weapons and repair": "garage-forge", "freight terminal": "freight-house"
+  });
+  function havenStationDeckSite(o) {
+    if (o.index === 9) return havenFrostpeakSite(o);
+    const th = o.theta, C0 = DECK_TOWN;
+    // Stairs from the north edge down to the ground (or a landing pier over open water); shared by piles and extras.
+    const nn0 = new THREE.Vector3(Math.cos(th), 0, Math.sin(th)).addScaledVector(new THREE.Vector3(0, 1, 0), 64 / CONFIG.planetRadius).normalize();
+    const g0 = terrainProfile(nn0.x, nn0.y, nn0.z);
+    const plan = { target: g0.land ? Math.max(g0.elevation, -1) + 0.05 : C0.pierTop, land: !!g0.land };
+    plan.drop = o.deckTop - plan.target; plan.steps = plan.drop > 0.5 ? Math.ceil(plan.drop / C0.riser) : 0; plan.run = plan.steps * C0.tread;
+    const template = HAVEN_STATION_TEMPLATES[o.type] || "mercantile";
+    const spec = havenDeckTownSpec({ station: { id: "haven-station-" + o.index, template, buildingName: o.name + " Depot", sign: o.name + " DEPOT" } });
+    return Object.assign({}, C0, {
+      id: "haven-station-deck-" + o.index, deckTop: o.deckTop, deckDepth: C0.deckDepth, cell: C0.cell,
+      bounds: { x0: -34, x1: 34, z0: 4, z1: 60 }, pierTop: C0.pierTop,
+      d0: new THREE.Vector3(Math.cos(th), 0, Math.sin(th)), ax: new THREE.Vector3(-Math.sin(th), 0, Math.cos(th)), az: new THREE.Vector3(0, 1, 0),
+      zoneAt: (x, z) => (z < 22 ? "platform" : "plaza"), zoneColor: { platform: 0x51483d, plaza: 0x9a7f5a },
+      spec, rootName: o.name + " Station Deck", rootKind: "railway-station-deck", skipDeckReg: true,
+      rootMeta: () => ({ stationIndex: o.index, stationName: o.name, specialization: o.type, depotTemplate: template, platformTopM: o.deckTop }),
+      pileGrid: ({ B }) => {
+        const pts = []; for (let x = -30; x <= 30; x += 10) for (const z of [8, 16, 22, 34, 46, 56]) pts.push([x, z]);
+        if (plan.steps > 0 && !plan.land) { const lz = 60 + plan.run + 3; for (const px of [-2.8, 2.8]) for (const pz of [-2.2, 2.2]) pts.push([px, lz + pz]); }
+        return pts;
+      },
+      pileTopAt: (x, z, deckPileTop) => (z > 60 ? plan.target - 0.5 + 0.1 : deckPileTop),
+      kit: (ctx) => {
+        const key = "station-" + o.index;
+        havenKitRegisterSite(ctx, key, spec.buildings.map(b => ({ x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, name: b.name })));
+        havenSpawnHorses(ctx, key, [{ x: -26, z: 32.3, yaw: 3.3, coat: o.index }]);
+        havenSpawnNPCs(ctx, spec.npcs, key);
+      },
+      extras: (ctx) => {
+        const { B, C, Rr, root, put, mesh, boxGeo, M, normalAt } = ctx;
+        // railings: east, west and north edges (the south edge is the open train side)
+        havenDeckRails(ctx, [[false, B.x0 + 0.1, B.z0, B.z1], [false, B.x1 - 0.1, B.z0, B.z1], [true, B.z1 - 0.1, B.x0, -3], [true, B.z1 - 0.1, 3, B.x1]]);
+        havenDeckProps(ctx);
+        // stairs from the north edge down to the ground (or to a small landing pier over open water)
+        const target = plan.target, drop = plan.drop, steps = plan.steps;
+        if (steps > 0) {
+          const rise = drop / steps, run = steps * C.tread;
+          const g = new THREE.Group(); g.name = C.id + ":ground-stairs"; put(g, 0, B.z1, 0); root.add(g);
+          for (let i = 0; i < steps; i++) mesh(g, boxGeo(3.2, 0.3, C.tread), M.wood, 0, -(i + 1) * rise - 0.15, (i + 0.5) * C.tread, { walk: C.id + ":stair" + i });
+          for (const sx of [-1.7, 1.7]) mesh(g, boxGeo(0.12, 1.1, run), M.railing, sx, 0.55 - drop / 2, run / 2, { solid: true });
+          const land = new THREE.Group(); land.name = C.id + ":landing"; put(land, 0, B.z1 + run + 3, -drop); root.add(land);
+          mesh(land, boxGeo(8, 0.5, 6), M.wood, 0, -0.25, 0, { solid: true, walk: C.id + ":landing" });
+          ctx.stairInfo = { steps, rise: Number(rise.toFixed(3)), target };
+        }
+      }
+    });
+  }
+  function createHavenStationDeck(world, o) {
+    return buildDeckSite(world, havenStationDeckSite(o));
+  }
+
+  // ============================================================
+  // HAVEN RAIL GRADE // v0.6.195
+  // A continuous, grade-limited rail height profile around the equatorial ring.
+  // The old track followed raw terrain (cliffs of up to 640 % grade); this is the smallest profile that
+  // stays above every land sample plus clearance, bridges open water at the ship clearance, and never
+  // exceeds the maximum grade (cyclic upper envelope, then a short smoothing window).
+  // ============================================================
+  const HAVEN_RAIL_GRADE = Object.freeze({ maxGrade: 0.06, window: 6, landClearance: 0.45, viaductMinHeight: 1.2 });
+  function havenBuildRailGrade(terrainProfileFn, Rr, waterClearance) {
+    const TAUr = Math.PI * 2, N = Math.round(TAUr * Rr), g = HAVEN_RAIL_GRADE.maxGrade, w = HAVEN_RAIL_GRADE.window;
+    const margin = g * w * 0.5 + 0.1;
+    const floor = new Float64Array(N), ground = new Float64Array(N), land = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const th = i / N * TAUr, s = terrainProfileFn(Math.cos(th), 0, Math.sin(th)) || {};
+      const e = Number(s.elevation) || 0;
+      ground[i] = e; land[i] = s.land === false ? 0 : 1;
+      floor[i] = land[i] ? e + HAVEN_RAIL_GRADE.landClearance + margin : waterClearance;
+    }
+    // Keep the full smoothing window around every water sample at ship clearance so a bridge never dips under it.
+    for (let i = 0; i < N; i++) {
+      if (land[i]) continue;
+      for (let k = -w; k <= w; k++) { const j = (i + k + N) % N; if (floor[j] < waterClearance) floor[j] = waterClearance; }
+    }
+    const env = Float64Array.from(floor);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 0; k < 2 * N; k++) { const i = k % N, p = (i + N - 1) % N; env[i] = Math.max(env[i], env[p] - g); }
+      for (let k = 2 * N; k > 0; k--) { const i = k % N, n = (i + 1) % N; env[i] = Math.max(env[i], env[n] - g); }
+    }
+    const profile = new Float64Array(N);
+    for (let i = 0; i < N; i++) { let sum = 0; for (let k = -w; k <= w; k++) sum += env[(i + k + N) % N]; profile[i] = sum / (2 * w + 1); }
+    return {
+      N, ground, land, profile,
+      at(theta) { const u = ((((theta / TAUr) % 1) + 1) % 1) * N, i = Math.floor(u), f = u - i; return profile[i % N] * (1 - f) + profile[(i + 1) % N] * f; }
+    };
+  }
+
+  // ============================================================
+  // HAVEN FRONTIER KIT // v0.6.196 — creatures, riding, sidearm, ledger
+  // Mounts ride on the existing on-foot controller (same collision, stairs and support rules).
+  // Species: horse, yeti, two-headed dragon-lizard, wagon (drivable), snow alien (harmless).
+  // Keys: M mount/dismount, C call horse, Z cycle weapon, Shift gallop, X fire (existing), T talk, L ledger.
+  // ============================================================
+  const HAVEN_SPECIES = Object.freeze({
+    horse: Object.freeze({ id: "horse", label: "horse", lift: 0.95, range: 5.5, trot: 2.2, gallop: 3.6, walk: 2.6, rideable: true, callable: true }),
+    yeti: Object.freeze({ id: "yeti", label: "yeti", lift: 3.7, range: 10, trot: 1.7, gallop: 2.8, walk: 3.0, rideable: true, callable: false }),
+    lizard: Object.freeze({ id: "lizard", label: "dragon-lizard", lift: 7.8, range: 22, trot: 1.5, gallop: 2.5, walk: 3.6, rideable: true, callable: false, fire: true }),
+    wagon: Object.freeze({ id: "wagon", label: "wagon", lift: 1.55, range: 7, trot: 2.0, gallop: 3.0, walk: 0, rideable: true, callable: false, vehicle: true }),
+    alien: Object.freeze({ id: "alien", label: "snow alien", lift: 0, range: 0, trot: 1, gallop: 1, walk: 2.2, rideable: false, callable: false })
+  });
+  const HAVEN_RIDE = Object.freeze({ staminaDrain: 0.3, staminaRegen: 0.15, staminaResume: 0.25, callRange: 140, flareMax: 3, beaconMax: 10, autoIdleSeconds: 3.5 });
+  const HAVEN_SIDEARM_MODES = Object.freeze([
+    { id: "ray", label: "RAY GUN", color: 0x5ef6ff, note: "ray gun and mining laser" },
+    { id: "harvest", label: "HARVEST", color: 0x7dff8a, note: "gathers the resource node you aim at, up to 70 m" },
+    { id: "survey", label: "SURVEY", color: 0xffd75a, note: "identifies what you hit and plants a survey beacon" },
+    { id: "flare", label: "FLARE", color: 0xff8a3d, note: "lobs a flare that lights the area for 45 s" },
+    { id: "call", label: "WHISTLE", color: 0xc89bff, note: "signal rocket that calls the nearest horse" },
+    { id: "lasso", label: "LASSO", color: 0xffffff, note: "tames a creature and hauls you onto its back" }
+  ]);
+  const HAVEN_QUESTS = Object.freeze([
+    { id: "first-ride", title: "First Ride", text: "Mount any creature.", goal: 1, reward: 50 },
+    { id: "surveyor", title: "Frontier Surveyor", text: "Survey 5 things with the Six-Shooter.", goal: 5, reward: 100 },
+    { id: "forager", title: "Forager", text: "Harvest 6 resources with the Six-Shooter.", goal: 6, reward: 80 },
+    { id: "beacon", title: "Beacon of Hope", text: "Light 3 flares.", goal: 3, reward: 60 },
+    { id: "all-aboard", title: "All Aboard", text: "Step inside the Long Haul train.", goal: 1, reward: 120 },
+    { id: "wagon-master", title: "Wagon Master", text: "Drive a wagon.", goal: 1, reward: 150 },
+    { id: "yeti-whisperer", title: "Yeti Whisperer", text: "Tame and ride a yeti.", goal: 1, reward: 250 },
+    { id: "royal-audience", title: "Royal Audience", text: "Speak with a princess in the Space Castle.", goal: 1, reward: 200 },
+    { id: "dragon-rider", title: "Dragon Rider", text: "Tame the two-headed dragon-lizard and ride it.", goal: 1, reward: 500 },
+    { id: "town-savior", title: "Town Savior", text: "Stop a dragon-lizard attack by taming it.", goal: 1, reward: 300 }
+  ]);
+  const HAVEN_KIT = {
+    creatures: [], npcs: [], sites: [], cull: [], alerts: [], riding: null, lifted: false, liftAmount: 0, rideGrace: 0, gallopHeld: false, exhausted: false, stamina: 1, galloping: false, auto: false, idleInput: 0,
+    mode: 0, chambers: 6, reloadClock: 0, lastShot: 0, flares: [], beacons: [], ui: null, actionsRegistered: false, listenersAdded: false, lastSurvey: null, lastPos: null, speed: 0,
+    progress: {}, done: {}, alarm: null, cullClock: 0, uiClock: 0, clock: 0, booted: false, stats: { surveys: 0, harvests: 0, flares: 0 }
+  };
+
+  // ---- pure helpers (unit-tested) ----
+  function havenKitRideSpeed(riding, gallopActive, species) { const sp = species || HAVEN_SPECIES.horse; return !riding ? 1 : (gallopActive ? sp.gallop : sp.trot); }
+  function havenKitStaminaStep(s, dt) {
+    if (s.stamina <= 0.0001) s.exhausted = true;
+    if (s.exhausted && s.stamina >= HAVEN_RIDE.staminaResume) s.exhausted = false;
+    if (s.gallopHeld && !s.exhausted && s.stamina > 0) { s.galloping = true; s.stamina = Math.max(0, s.stamina - HAVEN_RIDE.staminaDrain * dt); }
+    else { s.galloping = false; s.stamina = Math.min(1, s.stamina + HAVEN_RIDE.staminaRegen * dt); }
+    return s;
+  }
+  function havenKitChamberStep(s, dt) {
+    if (s.chambers < 6) { s.reloadClock += dt; if (s.reloadClock >= 0.9) { s.chambers++; s.reloadClock = 0; } } else s.reloadClock = 0;
+    return s;
+  }
+  // points: [{id,x,y,z,radius?}]; the point closest to the aim ray within (maxPerp + radius) metres and 1..maxT along it
+  function havenKitPickTarget(o, d, points, maxT, maxPerp) {
+    let best = null;
+    for (const p of points) {
+      const tx = p.x - o.x, ty = p.y - o.y, tz = p.z - o.z, t = tx * d.x + ty * d.y + tz * d.z;
+      if (t < 1 || t > maxT) continue;
+      const px = tx - d.x * t, py = ty - d.y * t, pz = tz - d.z * t, perp = Math.sqrt(px * px + py * py + pz * pz);
+      if (perp > maxPerp + (p.radius || 0)) continue;
+      if (!best || perp < best.perp - 1e-9 || (Math.abs(perp - best.perp) <= 1e-9 && t < best.t)) best = { id: p.id, t, perp };
+    }
+    return best;
+  }
+  // Horses are tied up outside: dismount when the rider enters a building footprint or leaves deck level (stairs).
+  function havenKitSiteDismountReason(site, x, z, h) {
+    if (x < site.bounds.x0 || x > site.bounds.x1 || z < site.bounds.z0 || z > site.bounds.z1) return null;
+    if (Math.abs(h) > 0.9) return "stairs";
+    for (const f of site.footprints) if (x > f.x0 + 0.1 && x < f.x1 - 0.1 && z > f.z0 + 0.1 && z < f.z1 - 0.1) return "building";
+    return null;
+  }
+  // Angular visibility radius (radians): camera horizon + object-top horizon + object extent.
+  function havenKitVisibleAngle(Rr, camHeight, objHeight, objRadius) {
+    const h1 = Math.acos(Rr / (Rr + Math.max(0, camHeight))), h2 = Math.acos(Rr / (Rr + Math.max(0, objHeight)));
+    return (h1 + h2) * 1.12 + objRadius / Rr + 0.03;
+  }
+  function havenKitLedgerAdvance(ledger, questId, amount) {
+    const q = HAVEN_QUESTS.find(x => x.id === questId); if (!q || ledger.done[questId]) return null;
+    ledger.progress[questId] = Math.min(q.goal, (ledger.progress[questId] || 0) + (amount === undefined ? 1 : amount));
+    if (ledger.progress[questId] >= q.goal) { ledger.done[questId] = true; return q; }
+    return null;
+  }
+  // Random point near home on the tangent plane (unit direction in planet-local space) -> new unit direction.
+  function havenKitRoamDirection(home, radiusM, Rr, rnd) {
+    const up = home, ref = Math.abs(up.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
+    let tx = up.y * ref.z - up.z * ref.y, ty = up.z * ref.x - up.x * ref.z, tz = up.x * ref.y - up.y * ref.x; const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+    const bx = up.y * tz - up.z * ty, by = up.z * tx - up.x * tz, bz = up.x * ty - up.y * tx;
+    const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * radiusM / Rr;
+    const x = up.x + (tx * Math.cos(a) + bx * Math.sin(a)) * d, y = up.y + (ty * Math.cos(a) + by * Math.sin(a)) * d, z = up.z + (tz * Math.cos(a) + bz * Math.sin(a)) * d;
+    const l = Math.hypot(x, y, z); return { x: x / l, y: y / l, z: z / l };
+  }
+  function havenKitAlert(message) {
+    const text = String(message); if (HAVEN_KIT.alerts.length && HAVEN_KIT.alerts[HAVEN_KIT.alerts.length - 1] === text) return;
+    HAVEN_KIT.alerts.push(text); if (HAVEN_KIT.alerts.length > 40) HAVEN_KIT.alerts.shift(); console.error("[Kepler Reach] " + text);
+    try { if (typeof window !== "undefined") window.__krAlerts = HAVEN_KIT.alerts; } catch (_) {}
+  }
+  // The rail system must never take the whole game down: retry with fewer features, then give up loudly.
+  function havenInstallFrontierSafely(installFn, deps) {
+    const tiers = [{ label: "full", extra: {} }, { label: "no station decks", extra: { buildStationDeck: null } }, { label: "legacy rail profile", extra: { buildStationDeck: null, useLegacyGrade: true } }];
+    for (const tier of tiers) {
+      try { const r = installFn(Object.assign({}, deps, tier.extra)); if (tier.label !== "full") havenKitAlert("Rail started in reduced mode: " + tier.label); return r; }
+      catch (error) { havenKitAlert("Rail install failed [" + tier.label + "]: " + (error && error.message ? error.message : error)); }
+    }
+    return null;
+  }
+  function havenGuard(label, fn) { try { return fn(); } catch (error) { havenKitAlert(label + ": " + (error && error.message ? error.message : error)); return null; } }
+
+  // ---- shared model helpers ----
+  const havenMat = (color, o) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.85, metalness: 0.05 }, o || {}));
+  const HAVEN_HORSE_COATS = Object.freeze([
+    { name: "Biscuit", coat: 0x8b4a2b, mane: 0x2a1a12 }, { name: "Cinder", coat: 0x2b2b30, mane: 0x111114 }, { name: "Dusty", coat: 0xd9b36a, mane: 0xf2e6c8 },
+    { name: "Pepper", coat: 0xb9b3a8, mane: 0x3a3a3a }, { name: "Maple", coat: 0xa0522d, mane: 0x4a2a1a }, { name: "Juniper", coat: 0x6b4a36, mane: 0x1f1510 }
+  ]);
+  function havenBuildHorse(spec) {
+    const g = new THREE.Group();
+    const coat = havenMat(spec.coat), mane = havenMat(spec.mane, { roughness: 0.9 }), leather = havenMat(0x5b3a22), blanket = havenMat(0xc94c4c), hoofMat = havenMat(0x1c1816);
+    const add = (geo, mat, x, y, z, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; (parent || g).add(m); return m; };
+    add(new THREE.BoxGeometry(0.78, 0.82, 1.5), coat, 0, 1.28, 0);
+    add(new THREE.BoxGeometry(0.66, 0.8, 0.5), coat, 0, 1.32, 0.82);
+    add(new THREE.BoxGeometry(0.74, 0.78, 0.5), coat, 0, 1.3, -0.82);
+    const neck = new THREE.Group(); neck.position.set(0, 1.55, 1.02); g.add(neck);
+    const neckBox = add(new THREE.BoxGeometry(0.34, 0.85, 0.4), coat, 0, 0.3, 0.1, neck); neckBox.rotation.x = -0.55;
+    add(new THREE.BoxGeometry(0.08, 0.7, 0.34), mane, 0, 0.34, -0.08, neck).rotation.x = -0.55;
+    const head = add(new THREE.BoxGeometry(0.3, 0.34, 0.66), coat, 0, 0.78, 0.5, neck); head.rotation.x = 0.4;
+    add(new THREE.BoxGeometry(0.24, 0.22, 0.24), hoofMat, 0, 0.62, 0.84, neck).rotation.x = 0.4;
+    for (const sx of [-1, 1]) add(new THREE.ConeGeometry(0.06, 0.2, 5), coat, sx * 0.1, 1.02, 0.26, neck);
+    const tail = new THREE.Group(); tail.position.set(0, 1.55, -1.06); g.add(tail);
+    const tailBox = add(new THREE.BoxGeometry(0.12, 0.8, 0.14), mane, 0, -0.34, -0.05, tail); tailBox.rotation.x = 0.25;
+    const legs = [];
+    for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+      const pivot = new THREE.Group(); pivot.position.set(sx * 0.26, 0.98, sz * 0.62); g.add(pivot);
+      add(new THREE.BoxGeometry(0.2, 0.52, 0.22), coat, 0, -0.26, 0, pivot);
+      add(new THREE.BoxGeometry(0.14, 0.4, 0.16), coat, 0, -0.72, 0, pivot);
+      add(new THREE.BoxGeometry(0.17, 0.1, 0.2), hoofMat, 0, -0.95, 0.02, pivot);
+      legs.push(pivot);
+    }
+    add(new THREE.BoxGeometry(0.7, 0.05, 0.62), blanket, 0, 1.715, -0.08);
+    add(new THREE.BoxGeometry(0.52, 0.12, 0.46), leather, 0, 1.78, -0.08);
+    for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.04, 0.4, 0.06), leather, sx * 0.4, 1.5, -0.08);
+    g.userData.horse = { neck, tail, legs };
+    g.scale.setScalar(0.92);
+    return g;
+  }
+
+  // ---- registering creatures on decks and on open terrain ----
+  function havenRegisterCreature(group, spec, extra) {
+    const sp = HAVEN_SPECIES[spec.species || "horse"];
+    const c = Object.assign({ id: "haven-" + sp.id + "-" + HAVEN_KIT.creatures.length, name: spec.name || sp.label, species: sp, group, mode: "idle", phase: Math.random() * 6, stuck: 0, tamed: false, roam: null, target: null, clock: Math.random() * 5, hp: 1 }, extra || {});
+    group.name = group.name || "KR_" + sp.id.toUpperCase() + "_" + HAVEN_KIT.creatures.length;
+    HAVEN_KIT.creatures.push(c);
+    return c;
+  }
+  // Spawn horses on a deck site. list: [{x,z,yaw,coat}] in the site's planar frame.
+  function havenSpawnHorses(ctx, siteKey, list) {
+    list.forEach(entry => {
+      const spec = HAVEN_HORSE_COATS[(entry.coat !== undefined ? entry.coat : HAVEN_KIT.creatures.length) % HAVEN_HORSE_COATS.length];
+      const group = ctx.put(havenBuildHorse(spec), entry.x, entry.z, entry.y || 0);
+      group.rotateY(entry.yaw || 0);
+      ctx.root.add(group);
+      const c = havenRegisterCreature(group, { species: "horse", name: spec.name }, { site: siteKey, home: { x: entry.x, z: entry.z } });
+      ctx.reg(group, c.id, "mount", spec.name + " (horse)", { species: "horse", rideable: true, gaits: ["walk", "trot", "gallop"], site: siteKey });
+    });
+  }
+  function havenKitRegisterSite(ctx, key, footprints, opts) {
+    const Rr = CONFIG.planetRadius;
+    const center = ctx.d0.clone().addScaledVector(ctx.ax, (ctx.B.x0 + ctx.B.x1) / 2 / Rr).addScaledVector(ctx.az, (ctx.B.z0 + ctx.B.z1) / 2 / Rr).normalize();
+    const site = Object.assign({ key, d0: ctx.d0.clone(), ax: ctx.ax.clone(), az: ctx.az.clone(), bounds: Object.assign({}, ctx.B), deckTop: ctx.C.deckTop, footprints, center }, opts || {});
+    HAVEN_KIT.sites.push(site);
+    const ext = Math.hypot(ctx.B.x1 - ctx.B.x0, ctx.B.z1 - ctx.B.z0) / 2;
+    HAVEN_KIT.cull.push({ object: ctx.root, dir: center.clone(), radius: ext, height: (opts && opts.maxHeight) || (ctx.C.deckTop + 22) });
+    return site;
+  }
+
+  // ---- runtime: riding ----
+  function havenKitWorldOf(c) { return c.group.getWorldPosition(new THREE.Vector3()); }
+  function havenKitNearestHorse(pos, range) {
+    let best = null, bd = range;
+    for (const c of HAVEN_KIT.creatures) { if (c.mode === "ridden" || !c.species.callable) continue; const d = havenKitWorldOf(c).distanceTo(pos); if (d < bd) { bd = d; best = c; } }
+    return best ? { horse: best, distance: bd } : null;
+  }
+  function havenKitNearestMount(pos) {
+    let best = null, bd = Infinity;
+    for (const c of HAVEN_KIT.creatures) {
+      if (!c.species.rideable || c.mode === "ridden") continue;
+      const d = havenKitWorldOf(c).distanceTo(pos);
+      if (d <= c.species.range && d < bd) { bd = d; best = c; }
+    }
+    return best ? { horse: best, distance: bd } : null;
+  }
+  function havenKitCanRide() {
+    if (!onFoot) return "you must be on foot";
+    if (buggyMode || playerInSpaceFlight || maritimeDriving) return "leave the vehicle first";
+    if (stationInteriorMode) return "no mounts indoors";
+    return true;
+  }
+  function havenKitOrient(group, up, heading) {
+    const z = heading.clone().addScaledVector(up, -heading.dot(up)).normalize();
+    const x = new THREE.Vector3().crossVectors(up, z).normalize();
+    group.quaternion.copy(new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, up.clone().normalize(), z)));
+  }
+  // Place a creature that lives under a rotating parent (deck or planet) at a world position with a world-space facing.
+  function havenKitSetWorldPose(group, worldPos, up, forward) {
+    const parent = group.parent;
+    group.position.copy(parent.worldToLocal(worldPos.clone()));
+    const tmp = new THREE.Group(); havenKitOrient(tmp, up, forward);
+    const pq = parent.getWorldQuaternion(new THREE.Quaternion()).invert(); group.quaternion.copy(pq.multiply(tmp.quaternion));
+  }
+  function havenKitAdvance(questId, amount) {
+    const done = havenKitLedgerAdvance(HAVEN_KIT, questId, amount);
+    if (done) {
+      try { if (typeof ranchGame !== "undefined" && ranchGame) ranchGame.credits += done.reward; } catch (_) {}
+      setStatus("QUEST COMPLETE // " + done.title.toUpperCase() + " +" + done.reward + " CREDITS");
+      try { localStorage.setItem("kr-ledger", JSON.stringify({ progress: HAVEN_KIT.progress, done: HAVEN_KIT.done })); } catch (_) {}
+    }
+    return done;
+  }
+  function havenKitMount(target) {
+    const ok = havenKitCanRide(); if (ok !== true) { setStatus("MOUNT // " + ok.toUpperCase()); return { ok: false, reason: ok }; }
+    if (HAVEN_KIT.riding) return { ok: false, reason: "already riding" };
+    let near = null;
+    if (target) { near = { horse: target, distance: havenKitWorldOf(target).distanceTo(playerAvatar.position) }; if (!target.species.rideable || (near.distance > target.species.range + 0.01 && !target.force)) near = null; }
+    else near = havenKitNearestMount(playerAvatar.position);
+    if (!near) { setStatus("MOUNT // NOTHING TO RIDE IN REACH — C CALLS A HORSE, LASSO TAMES BIG ONES"); return { ok: false, reason: "nothing to ride in reach" }; }
+    const c = near.horse;
+    HAVEN_KIT.riding = c; c.mode = "ridden"; HAVEN_KIT.rideGrace = 4; HAVEN_KIT.stamina = 1; HAVEN_KIT.exhausted = false; HAVEN_KIT.lastPos = null; HAVEN_KIT.auto = false; HAVEN_KIT.idleInput = 0;
+    scene.attach(c.group);
+    if (c.species.id === "lizard") { c.tamed = true; havenKitAdvance("dragon-rider"); if (HAVEN_KIT.alarm) { HAVEN_KIT.alarm = null; havenKitAdvance("town-savior"); } }
+    if (c.species.id === "yeti") { c.tamed = true; havenKitAdvance("yeti-whisperer"); }
+    if (c.species.id === "wagon") havenKitAdvance("wagon-master");
+    havenKitAdvance("first-ride");
+    setStatus((c.species.vehicle ? "DRIVING " : "MOUNTED ") + "// " + c.name.toUpperCase() + " — W/S MOVE, SHIFT FAST, AUTO LETS IT CARRY YOU, M DISMOUNT");
+    return { ok: true, creature: c.id, name: c.name, species: c.species.id };
+  }
+  function havenKitDismount(reason) {
+    const c = HAVEN_KIT.riding; if (!c) return { ok: false, reason: "not riding" };
+    if (HAVEN_KIT.lifted) { playerAvatar.position.addScaledVector(playerUp, -HAVEN_KIT.liftAmount); HAVEN_KIT.lifted = false; }
+    const right = new THREE.Vector3().crossVectors(playerUp, playerHeading).normalize();
+    const side = playerAvatar.position.clone().addScaledVector(right, 1.5 + c.species.lift * 0.35);
+    try { const s = sampleFootSupport(side, playerUp, { maxRise: 0.55, maxDrop: 1.25 }); if (s && s.position) playerAvatar.position.copy(s.position); } catch (_) {}
+    planetWorld.attach(c.group);
+    HAVEN_KIT.riding = null; c.mode = c.route ? "route" : "idle"; c.clock = 0; c.rideBreath = false; HAVEN_KIT.galloping = false; HAVEN_KIT.gallopHeld = false; HAVEN_KIT.auto = false;
+    setStatus("DISMOUNTED // " + c.name.toUpperCase() + (reason ? " — " + reason : ""));
+    return { ok: true, creature: c.id };
+  }
+  function havenKitToggleMount() { return HAVEN_KIT.riding ? havenKitDismount() : havenKitMount(); }
+  function havenKitRideSpeedNow() { return HAVEN_KIT.riding ? havenKitRideSpeed(true, HAVEN_KIT.galloping, HAVEN_KIT.riding.species) : 1; }
+  function havenKitRideHeight() { return HAVEN_KIT.riding ? HAVEN_KIT.riding.species.lift : 0; }
+  // The avatar is drawn raised while riding; physics always sees the true foot position.
+  function havenKitRiderRestore() { if (HAVEN_KIT.lifted && playerAvatar) { playerAvatar.position.addScaledVector(playerUp, -HAVEN_KIT.liftAmount); HAVEN_KIT.lifted = false; } }
+  function havenKitRiderLift() { if (HAVEN_KIT.riding && playerAvatar && !HAVEN_KIT.lifted) { HAVEN_KIT.liftAmount = HAVEN_KIT.riding.species.lift; playerAvatar.position.addScaledVector(playerUp, HAVEN_KIT.liftAmount); HAVEN_KIT.lifted = true; } }
+
+  function havenKitSiteCheck(worldPos) {
+    const Rr = CONFIG.planetRadius, local = planetWorld.worldToLocal(worldPos.clone()), len = local.length();
+    const n = local.clone().divideScalar(len || 1);
+    for (const s of HAVEN_KIT.sites) {
+      const dn = n.dot(s.d0); if (dn < 0.5) continue;
+      const x = Rr * n.dot(s.ax) / dn, z = Rr * n.dot(s.az) / dn, h = len - (Rr + s.deckTop);
+      const why = havenKitSiteDismountReason(s, x, z, h);
+      if (why) return why;
+    }
+    return null;
+  }
+  // Where is a world point on any deck site? (planar x,z, building name)
+  function havenKitLocate(worldPos) {
+    const Rr = CONFIG.planetRadius, local = planetWorld.worldToLocal(worldPos.clone()), len = local.length(), n = local.clone().divideScalar(len || 1);
+    for (const s of HAVEN_KIT.sites) {
+      const dn = n.dot(s.d0); if (dn < 0.5) continue;
+      const x = Rr * n.dot(s.ax) / dn, z = Rr * n.dot(s.az) / dn;
+      if (x < s.bounds.x0 - 1 || x > s.bounds.x1 + 1 || z < s.bounds.z0 - 1 || z > s.bounds.z1 + 1) continue;
+      const lot = s.footprints.find(f => x >= f.x0 && x <= f.x1 && z >= f.z0 && z <= f.z1);
+      return { site: s.key, x: Number(x.toFixed(1)), z: Number(z.toFixed(1)), heightM: Number((len - (Rr + s.deckTop)).toFixed(2)), building: lot ? lot.name : null };
+    }
+    return null;
+  }
+
+  // ---- runtime: calling horses, roaming creatures, dragon-lizard behaviour ----
+  function havenKitCallHorses() {
+    if (!playerAvatar) return { ok: false, reason: "not ready" };
+    const p = playerAvatar.getWorldPosition(new THREE.Vector3());
+    const near = havenKitNearestHorse(p, HAVEN_RIDE.callRange);
+    if (!near) { setStatus("WHISTLE // NO HORSE WITHIN " + HAVEN_RIDE.callRange + " M"); return { ok: false, reason: "no horse in range" }; }
+    near.horse.mode = "coming"; near.horse.stuck = 0;
+    setStatus("WHISTLE // " + near.horse.name.toUpperCase() + " IS COMING (" + Math.round(near.distance) + " M)");
+    return { ok: true, horse: near.horse.id, distanceM: Number(near.distance.toFixed(1)) };
+  }
+  function havenKitArrive(c) {
+    const p = playerAvatar.getWorldPosition(new THREE.Vector3());
+    const right = new THREE.Vector3().crossVectors(playerUp, playerHeading).normalize();
+    for (const off of [[-3, 2.4], [-3, -2.4], [3, 2.4], [3, -2.4], [-5, 0]]) {
+      const cand = p.clone().addScaledVector(playerHeading, off[0]).addScaledVector(right, off[1]);
+      let s = null; try { s = sampleFootSupport(cand, playerUp, { maxRise: 1.5, maxDrop: 6 }); } catch (_) {}
+      if (s && s.position) { havenKitSetWorldPose(c.group, s.position, s.up || playerUp, p.clone().sub(s.position)); c.mode = "idle"; return true; }
+    }
+    return false;
+  }
+  function havenKitStepCreature(c, targetWorld, speed, delta) {
+    const gp = havenKitWorldOf(c), center = planetWorld.getWorldPosition(new THREE.Vector3()), up = gp.clone().sub(center).normalize();
+    const to = targetWorld.clone().sub(gp); to.addScaledVector(up, -to.dot(up));
+    const dist = to.length(); if (dist < 0.05) return { moved: 0, dist };
+    to.normalize();
+    const desired = gp.clone().addScaledVector(to, Math.min(dist, speed * delta));
+    let mv = null; try { mv = resolveCharacterWalkStep(gp, desired, up, { supportMode: "surface" }); } catch (_) {}
+    if (!mv || !mv.grounded) return { moved: 0, dist, blocked: true };
+    const moved = mv.position.distanceTo(gp);
+    havenKitSetWorldPose(c.group, mv.position, mv.up || up, to);
+    return { moved, dist, blocked: moved < 0.2 * speed * delta };
+  }
+  function havenKitPickRoamTarget(c) {
+    if (!c.roam) return null;
+    const dir = havenKitRoamDirection(c.roam.dir, c.roam.radius, CONFIG.planetRadius, Math.random);
+    const t = terrainProfile(dir.x, dir.y, dir.z) || {};
+    if (c.roam.landOnly && t.land === false) return null;
+    const local = new THREE.Vector3(dir.x, dir.y, dir.z).multiplyScalar(CONFIG.planetRadius + (t.elevation || 0));
+    return planetWorld.localToWorld(local);
+  }
+  function havenKitNearestTown(c) {
+    let best = null, bd = Infinity; const gp = planetWorld.worldToLocal(havenKitWorldOf(c)).normalize();
+    for (const s of HAVEN_KIT.sites) { if (!s.town) continue; const d = Math.acos(Math.max(-1, Math.min(1, gp.dot(s.center)))) * CONFIG.planetRadius; if (d < bd) { bd = d; best = s; } }
+    return best ? { site: best, distance: bd } : null;
+  }
+  function havenKitUpdateCreature(c, delta, time, playerWorld) {
+    const sp = c.species, parts = c.group.userData.horse || c.group.userData.creature; let speed = 0;
+    if (c.mode === "ridden") speed = HAVEN_KIT.speed;
+    else {
+      const gp = havenKitWorldOf(c), d = playerWorld ? gp.distanceTo(playerWorld) : Infinity;
+      if (c.mode === "coming" && playerWorld) {
+        if (d < 3.4) { c.mode = "idle"; setStatus((c.name + " ARRIVED — PRESS M TO MOUNT").toUpperCase()); }
+        else if (d > 45 || c.stuck > 2.0) { if (havenKitArrive(c)) setStatus((c.name + " GALLOPS IN — PRESS M TO MOUNT").toUpperCase()); else c.mode = "idle"; }
+        else { const r = havenKitStepCreature(c, playerWorld, 9, delta); speed = r.moved / Math.max(delta, 1e-3); c.stuck = r.blocked ? c.stuck + delta : 0; }
+      } else if (c.route && c.mode === "route") {
+        speed = havenKitUpdateRoute(c, delta) || 0;
+      } else if (c.roam && d < 260 && sp.walk > 0 && !c.tamed) {
+        c.clock -= delta;
+        if (c.mode === "idle" && c.clock <= 0) { const t = havenKitPickRoamTarget(c); if (t) { c.target = t; c.mode = "roam"; } c.clock = 4 + Math.random() * 8; }
+        if (c.mode === "roam" && c.target) {
+          const r = havenKitStepCreature(c, c.target, sp.walk, delta); speed = r.moved / Math.max(delta, 1e-3);
+          if (r.dist < 1.5 || r.blocked) { c.mode = "idle"; c.target = null; }
+        }
+      }
+      if (sp.fire && !c.tamed) havenKitLizardBrain(c, delta, playerWorld);
+    }
+    c.phase += speed * delta * (sp.id === "lizard" ? 0.35 : sp.id === "yeti" ? 0.55 : 0.8);
+    if (!parts) return;
+    const amp = speed > 0.2 ? Math.min(0.85, 0.2 + speed * (sp.id === "horse" ? 0.045 : 0.12)) : 0;
+    if (parts.legs) parts.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(c.phase + (i === 0 || i === 3 ? 0 : Math.PI)) * amp; });
+    if (parts.arms) parts.arms.forEach((arm, i) => { arm.rotation.x = Math.sin(c.phase + (i ? 0 : Math.PI)) * amp * 0.8 - 0.15; });
+    if (parts.neck) parts.neck.rotation.x = Math.sin(time * 0.0018 + c.phase * 0.1) * 0.05 + (speed > 6 ? -0.1 : 0);
+    if (parts.tail) parts.tail.rotation.x = Math.sin(time * 0.003 + c.id.length) * 0.12;
+    if (parts.bob) parts.bob(time, speed, c);
+    if (c.seat) c.seat.visible = c.mode !== "ridden";
+  }
+  // The dragon-lizard: roams the countryside, periodically attacks the nearest town, burninates until tamed.
+  function havenKitLizardBrain(c, delta, playerWorld) {
+    c.attackClock = (c.attackClock === undefined ? 35 + Math.random() * 35 : c.attackClock) - delta;
+    let town = havenKitNearestTown(c);
+    if (c.state === "attack" && c.attackSite) { const s = HAVEN_KIT.sites.find(x => x.key === c.attackSite); if (s) { const gp = planetWorld.worldToLocal(havenKitWorldOf(c)).normalize(); town = { site: s, distance: Math.acos(Math.max(-1, Math.min(1, gp.dot(s.center)))) * CONFIG.planetRadius }; } }
+    if (c.state === "attack" && town) {
+      if (town.distance > 75) { c.breathing = false; havenKitStepCreature(c, planetWorld.localToWorld(town.site.center.clone().multiplyScalar(CONFIG.planetRadius + (town.site.deckTop || 0))), 5.5, delta); }
+      else { c.breathing = true; c.breathClock = (c.breathClock || 0) + delta; if (c.breathClock > 16) { c.state = "retreat"; c.breathing = false; c.breathClock = 0; c.attackClock = 70 + Math.random() * 60; HAVEN_KIT.alarm = null; } }
+      if (c.state === "attack") HAVEN_KIT.alarm = { until: HAVEN_KIT.clock + 2, from: havenKitWorldOf(c), site: town.site.key, name: town.site.name || town.site.key };
+    } else if (c.state === "retreat") { c.breathing = false; if (c.attackClock < 50) c.state = null; }
+    else if (c.attackClock <= 0 && town) { const towns = HAVEN_KIT.sites.filter(s => s.town); const pick = towns[Math.floor(Math.random() * towns.length)] || town.site; c.attackSite = pick.key; town = { site: pick, distance: 1e9 }; c.state = "attack"; setStatus("⚠ DRAGON-LIZARD ATTACK // " + String(town.site.name || town.site.key).toUpperCase() + " — LASSO IT!"); }
+  }
+  // The dragon-lizard keeps rampaging even when nobody is looking; everything else sleeps while culled.
+  function havenKitUpdateCreatures(delta, time) {
+    const playerWorld = playerAvatar ? playerAvatar.getWorldPosition(new THREE.Vector3()) : null;
+    for (const c of HAVEN_KIT.creatures) { if (c.group.visible === false && c.mode !== "ridden" && c.state !== "attack" && c.mode !== "route" && !c.species.fire) continue; havenKitUpdateCreature(c, delta, time, playerWorld); }
+  }
+  function havenKitUpdateRide(delta) {
+    const c = HAVEN_KIT.riding; if (!c || !playerAvatar) return;
+    if (HAVEN_KIT.rideGrace > 0) HAVEN_KIT.rideGrace--;
+    else if (!HAVEN_KIT.lifted || !onFoot || buggyMode || playerInSpaceFlight) { havenKitDismount("not available here"); return; }
+    havenKitStaminaStep(HAVEN_KIT, delta);
+    const manual = !!(keys.w || keys.s || keys.a || keys.d || Math.abs(lookInputX) > 0.05);
+    HAVEN_KIT.idleInput = manual ? 0 : HAVEN_KIT.idleInput + delta;
+    const wantsAuto = HAVEN_KIT.auto || (c.species.walk > 0 && HAVEN_KIT.idleInput > HAVEN_RIDE.autoIdleSeconds && c.species.id !== "horse");
+    const lift = HAVEN_KIT.lifted ? HAVEN_KIT.liftAmount : 0;
+    let base = playerAvatar.position.clone().addScaledVector(playerUp, -lift), facing = playerHeading;
+    if (wantsAuto && !manual && c.species.walk > 0) {
+      // the creature carries the rider on its own errands
+      c.clock -= delta;
+      if (!c.target || c.clock <= 0) { c.roam = c.roam || { dir: planetWorld.worldToLocal(base.clone()).normalize(), radius: 140, landOnly: c.species.id !== "horse" }; const t = havenKitPickRoamTarget(c); c.target = t || c.target; c.clock = 5 + Math.random() * 6; }
+      if (c.target) {
+        const to = c.target.clone().sub(base); to.addScaledVector(playerUp, -to.dot(playerUp));
+        if (to.length() > 1) { to.normalize(); facing = to; let mv = null; try { mv = resolveCharacterWalkStep(base, base.clone().addScaledVector(to, c.species.walk * delta), playerUp, { supportMode: "surface" }); } catch (_) {} if (mv && mv.grounded) { base = mv.position.clone(); playerAvatar.position.copy(base).addScaledVector(playerUp, lift); } }
+      }
+    }
+    HAVEN_KIT.speed = HAVEN_KIT.lastPos ? base.distanceTo(HAVEN_KIT.lastPos) / Math.max(delta, 1e-3) : 0;
+    c.group.position.copy(base); havenKitOrient(c.group, playerUp, facing);
+    HAVEN_KIT.lastPos = base.clone();
+    const why = havenKitSiteCheck(base);
+    if (why && !c.species.fire) havenKitDismount(why === "building" ? "TIE UP OUTSIDE" : "CAN'T CLIMB STAIRS");
+  }
+
+  // ---- flames (dragon-lizard breath) ----
+  function havenKitEnsureFlames(c) {
+    if (c.flames) return c.flames;
+    const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.45, 0), new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.85 }), 72);
+    mesh.frustumCulled = false; mesh.name = "KR_FLAMES_" + c.id; scene.add(mesh);
+    c.flames = { mesh, p: [], next: 0 };
+    for (let i = 0; i < 72; i++) c.flames.p.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, size: 1 });
+    return c.flames;
+  }
+  function havenKitEmitFlames(c) {
+    const f = havenKitEnsureFlames(c), parts = c.group.userData.creature;
+    const mouths = (parts && parts.mouths) || [c.group], wq = c.group.getWorldQuaternion(new THREE.Quaternion());
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(wq).normalize(), up = new THREE.Vector3(0, 1, 0).applyQuaternion(wq).normalize();
+    for (const m of mouths) {
+      const origin = m.getWorldPosition(new THREE.Vector3());
+      for (let k = 0; k < 2; k++) {
+        const p = f.p[f.next++ % f.p.length]; p.pos.copy(origin); p.life = 1.1; p.size = 0.6 + Math.random() * 0.6;
+        p.vel.copy(fwd).multiplyScalar(14 + Math.random() * 6).addScaledVector(up, 1.2 + Math.random() * 1.5).add(new THREE.Vector3((Math.random() - 0.5) * 2.2, (Math.random() - 0.5) * 2.2, (Math.random() - 0.5) * 2.2));
+      }
+    }
+  }
+  function havenKitUpdateFlames(delta) {
+    for (const c of HAVEN_KIT.creatures) {
+      if (!c.species.fire) continue;
+      if (c.breathing || (c.mode === "ridden" && c.rideBreath)) havenKitEmitFlames(c);
+      if (!c.flames) continue;
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+      c.flames.p.forEach((p, i) => {
+        if (p.life > 0) { p.life -= delta; p.pos.addScaledVector(p.vel, delta); p.vel.multiplyScalar(1 - 1.4 * delta); }
+        const k = Math.max(0, p.life); s.setScalar(k > 0 ? p.size * (0.5 + (1.1 - k)) : 0.0001);
+        m4.compose(p.pos, q, s); c.flames.mesh.setMatrixAt(i, m4);
+      });
+      c.flames.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  // ---- runtime: Six-Shooter ----
+  function havenKitCycleMode(step) {
+    const stepBy = step === undefined ? 1 : step;
+    HAVEN_KIT.mode = (HAVEN_KIT.mode + stepBy + HAVEN_SIDEARM_MODES.length) % HAVEN_SIDEARM_MODES.length;
+    const m = HAVEN_SIDEARM_MODES[HAVEN_KIT.mode];
+    setStatus("WEAPON // " + m.label + " — " + m.note.toUpperCase());
+    return { mode: m.id, label: m.label, note: m.note };
+  }
+  function havenKitSetMode(id) {
+    const i = HAVEN_SIDEARM_MODES.findIndex(m => m.id === id); if (i < 0) return { ok: false, reason: "UNKNOWN_MODE", modes: HAVEN_SIDEARM_MODES.map(m => m.id) };
+    HAVEN_KIT.mode = i; return Object.assign({ ok: true }, havenKitCycleMode(0));
+  }
+  function havenKitAim() {
+    const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(0, 0), camera);
+    const camDir = new THREE.Vector3(); camera.getWorldDirection(camDir); camDir.normalize();
+    const chest = playerAvatar.position.clone().addScaledVector(playerUp || new THREE.Vector3(0, 1, 0), 1.35);
+    let origin = chest.clone(), direction = camDir.clone();
+    if (cameraMode === "first") { origin = ray.ray.origin.clone(); direction = ray.ray.direction.clone().normalize(); }
+    let muzzle = chest.clone().addScaledVector(direction, 1.2);
+    try {
+      if (explorerEquipment.muzzle) { const mw = explorerEquipment.muzzle.getWorldPosition(new THREE.Vector3()); if (mw.clone().sub(chest).dot(direction) > 0.1) muzzle = mw.addScaledVector(direction, 0.35); }
+    } catch (_) {}
+    return { origin, direction, muzzle };
+  }
+  function havenKitIdentify(object) {
+    for (let o = object; o; o = o.parent) {
+      const id = worldObjectIds.get(o) || (o.userData && o.userData.krWorldId);
+      if (id) { const e = WorldService.getEntity(id); return { id, name: e && e.name ? e.name : String(id), kind: e && e.kind ? e.kind : "object" }; }
+    }
+    return null;
+  }
+  function havenKitIsPartOf(object, ancestor) { for (let o = object; o; o = o.parent) if (o === ancestor) return true; return false; }
+  function havenKitPlantBeacon(worldPoint, label, meta) {
+    const local = planetWorld.worldToLocal(worldPoint.clone()), up = local.clone().normalize();
+    const g = new THREE.Group(); g.name = "KR_SURVEY_BEACON_" + HAVEN_KIT.beacons.length;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.6, 6), new THREE.MeshStandardMaterial({ color: 0xcfd8dc, metalness: 0.6, roughness: 0.4 })); pole.position.y = 0.8; g.add(pole);
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), new THREE.MeshBasicMaterial({ color: 0xffd75a })); gem.position.y = 1.8; g.add(gem);
+    g.position.copy(local); g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+    g.userData.krSurveyBeacon = true;
+    planetWorld.add(g);
+    const id = "survey-beacon-" + (HAVEN_KIT.beaconSeq = (HAVEN_KIT.beaconSeq || 0) + 1);
+    try { WorldService.registerEntity(g, { id, kind: "survey-beacon", name: label, tags: ["survey", "sidearm"], metadata: meta || {}, persistence: "session" }); } catch (_) {}
+    HAVEN_KIT.beacons.push({ id, group: g });
+    while (HAVEN_KIT.beacons.length > HAVEN_RIDE.beaconMax) { const old = HAVEN_KIT.beacons.shift(); try { WorldService.removeEntity(old.id); } catch (_) {} if (old.group.parent) old.group.parent.remove(old.group); }
+    return id;
+  }
+  function havenKitSolidTargets() { return solidColliders.concat(walkableSurfaces); }
+  function havenKitTame(c) {
+    c.tamed = true; c.mode = "idle"; c.state = null; c.breathing = false;
+    c.force = true;
+    return havenKitMount(c);
+  }
+
+  function havenSidearmFire() {
+    const mode = HAVEN_SIDEARM_MODES[HAVEN_KIT.mode];
+    // riding the dragon-lizard: the fire button breathes flames from both heads
+    if (HAVEN_KIT.riding && HAVEN_KIT.riding.species.fire) { const c = HAVEN_KIT.riding; c.rideBreath = true; c.breathUntil = performance.now() + 1400; setStatus("BURNINATE // BOTH HEADS"); return true; }
+    if (mode.id === "ray") return false;
+    if (!onFoot || buggyMode || !playerAvatar || !camera) return false;
+    const now = performance.now();
+    if (now - HAVEN_KIT.lastShot < 280) return true;
+    if (HAVEN_KIT.chambers <= 0) { setStatus("SIX-SHOOTER // CYLINDER EMPTY — RELOADING"); return true; }
+    HAVEN_KIT.lastShot = now; HAVEN_KIT.chambers--; HAVEN_KIT.reloadClock = 0;
+    const aim = havenKitAim(), up = playerUp || new THREE.Vector3(0, 1, 0);
+    let end = aim.muzzle.clone().addScaledVector(aim.direction, 45), msg = "";
+    if (mode.id === "harvest") {
+      const pts = [];
+      for (const [id, record] of ecologyResourceNodes) {
+        if (record.depleted) continue;
+        const e = WorldService.getEntity(id); if (!e || !e.object || !e.object.parent) continue;
+        const p = e.object.getWorldPosition(new THREE.Vector3()); pts.push({ id, x: p.x, y: p.y, z: p.z });
+      }
+      const best = havenKitPickTarget(aim.origin, aim.direction, pts, 70, 2.4);
+      if (!best) msg = "HARVEST // NO RESOURCE NODE UNDER THE SIGHTS (70 M)";
+      else {
+        const e = WorldService.getEntity(best.id), tp = pts.find(p => p.id === best.id);
+        end = new THREE.Vector3(tp.x, tp.y, tp.z);
+        const res = harvestEcologyResource(best.id, { position: (e && e.transform && e.transform.position) || [tp.x, tp.y, tp.z], maxDistance: 3 });
+        if (res && res.ok) { HAVEN_KIT.stats.harvests++; havenKitAdvance("forager"); }
+        msg = res && res.ok ? "HARVEST // +" + res.amount + " " + String(res.resource || "resource").toUpperCase() + " FROM " + Math.round(best.t) + " M" : "HARVEST // " + (res && res.reason || "FAILED");
+      }
+    } else if (mode.id === "survey") {
+      const rc = new THREE.Raycaster(aim.origin, aim.direction, 0.3, 240);
+      const hits = rc.intersectObjects([planetWorld], true).filter(h => h.object.visible && !havenKitIsPartOf(h.object, playerAvatar) && !(h.object.parent && h.object.parent.userData && h.object.parent.userData.krSurveyBeacon));
+      if (!hits.length) msg = "SURVEY // NOTHING IN RANGE (240 M)";
+      else {
+        const hit = hits[0], ident = havenKitIdentify(hit.object), where = havenKitLocate(hit.point);
+        end = hit.point.clone();
+        const label = ident ? ident.name : "terrain";
+        const beaconId = havenKitPlantBeacon(hit.point, "Survey: " + label, { target: ident ? ident.id : null, kind: ident ? ident.kind : "terrain", deck: where });
+        HAVEN_KIT.lastSurvey = { target: ident, distanceM: Number(hit.distance.toFixed(1)), deck: where, beaconId };
+        HAVEN_KIT.stats.surveys++; havenKitAdvance("surveyor");
+        msg = "SURVEY // " + label.toUpperCase() + (ident ? " (" + ident.kind + ")" : "") + " · " + Math.round(hit.distance) + " M" + (where ? " · DECK X " + where.x + " Z " + where.z + (where.building ? " · " + where.building.toUpperCase() : "") : "") + " · BEACON SET";
+      }
+    } else if (mode.id === "flare") {
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff8a3d }));
+      mesh.position.copy(aim.muzzle); scene.add(mesh);
+      HAVEN_KIT.flares.push({ mesh, vel: aim.direction.clone().multiplyScalar(40).addScaledVector(up, 4), life: 6, stuck: false, light: null });
+      while (HAVEN_KIT.flares.length > HAVEN_RIDE.flareMax) { const old = HAVEN_KIT.flares.shift(); havenKitRemoveFlare(old); }
+      HAVEN_KIT.stats.flares++; havenKitAdvance("beacon");
+      msg = "FLARE // LOBBED"; end = aim.muzzle.clone().addScaledVector(aim.direction, 8);
+    } else if (mode.id === "call") {
+      end = aim.muzzle.clone().addScaledVector(up, 55);
+      const r = havenKitCallHorses(); msg = r.ok ? "SIGNAL // " + (HAVEN_KIT.creatures.find(h => h.id === r.horse).name || "HORSE").toUpperCase() + " IS COMING" : "SIGNAL // " + String(r.reason).toUpperCase();
+    } else if (mode.id === "lasso") {
+      const pts = HAVEN_KIT.creatures.filter(c => c.species.rideable && c.mode !== "ridden").map(c => { const p = havenKitWorldOf(c); return { id: c.id, x: p.x, y: p.y + c.species.lift * 0.5, z: p.z, radius: 0.8 + c.species.lift * 0.9 }; });
+      const best = havenKitPickTarget(aim.origin, aim.direction, pts, 90, 1.5);
+      if (!best) msg = "LASSO // NO CREATURE UNDER THE LOOP (90 M)";
+      else {
+        const c = HAVEN_KIT.creatures.find(x => x.id === best.id), p = havenKitWorldOf(c); end = p.clone();
+        // haul the rider next to it, then onto its back
+        let s = null; try { s = sampleFootSupport(p.clone().addScaledVector(up, 0.5), playerUp, { maxRise: 3, maxDrop: 6 }); } catch (_) {}
+        if (s && s.position) playerAvatar.position.copy(s.position);
+        const r = havenKitTame(c); msg = r.ok ? "LASSO // " + c.name.toUpperCase() + " TAMED — HOLD ON!" : "LASSO // " + String(r.reason).toUpperCase();
+      }
+    }
+    try { spawnLaserBeam(aim.muzzle, end, mode.color, 0.7); } catch (_) {}
+    explorerEquipment.shots++;
+    if (explorerEquipment.gun && explorerEquipment.gun.userData.muzzleGlow) { explorerEquipment.gun.userData.muzzleGlow.color.setHex(mode.color); explorerEquipment.gun.userData.muzzleGlow.intensity = 5; }
+    if (explorerEquipment.gun) explorerEquipment.gun.userData.kitSpin = (explorerEquipment.gun.userData.kitSpin || 0) + Math.PI / 3;
+    setStatus(msg); try { updateEquipmentHUD(); } catch (_) {}
+    return true;
+  }
+  function havenKitRemoveFlare(f) { if (f.mesh && f.mesh.parent) f.mesh.parent.remove(f.mesh); if (f.light && f.light.parent) f.light.parent.remove(f.light); }
+  function havenKitUpdateFlares(delta) {
+    for (let i = HAVEN_KIT.flares.length - 1; i >= 0; i--) {
+      const f = HAVEN_KIT.flares[i]; f.life -= delta;
+      if (f.stuck) {
+        if (f.light) f.light.intensity = 2.8 * Math.min(1, f.life / 6);
+        if (f.life <= 0) { havenKitRemoveFlare(f); HAVEN_KIT.flares.splice(i, 1); }
+        continue;
+      }
+      if (f.life <= 0) { havenKitRemoveFlare(f); HAVEN_KIT.flares.splice(i, 1); continue; }
+      const pos = f.mesh.position, center = planetWorld.getWorldPosition(new THREE.Vector3()), up = pos.clone().sub(center).normalize();
+      f.vel.addScaledVector(up, -7 * delta);
+      const next = pos.clone().addScaledVector(f.vel, delta), seg = next.clone().sub(pos), len = seg.length();
+      let hitPoint = null, hitNormal = up.clone();
+      if (len > 1e-6) {
+        const rc = new THREE.Raycaster(pos, seg.clone().normalize(), 0, len + 0.1);
+        const hits = rc.intersectObjects(havenKitSolidTargets(), false);
+        if (hits.length) { hitPoint = hits[0].point.clone(); if (hits[0].face) hitNormal = hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld); }
+      }
+      if (!hitPoint) {
+        const local = planetWorld.worldToLocal(next.clone()), gl = local.length(), dir = local.clone().divideScalar(gl);
+        const ground = (terrainProfile(dir.x, dir.y, dir.z) || {}).elevation || 0;
+        if (gl <= CONFIG.planetRadius + ground + 0.25) hitPoint = next.clone();
+      }
+      if (hitPoint) {
+        f.stuck = true; f.life = 45; f.mesh.position.copy(hitPoint).addScaledVector(hitNormal, 0.15);
+        f.light = new THREE.PointLight(0xff8a3d, 2.8, 42, 1.6); f.light.position.copy(f.mesh.position).addScaledVector(hitNormal, 0.5); scene.add(f.light);
+      } else f.mesh.position.copy(next);
+    }
+  }
+  function havenKitDecorateGun() {
+    const gun = explorerEquipment.gun; if (!gun || gun.userData.kitDecorated) return;
+    gun.userData.kitDecorated = true;
+    const gold = new THREE.MeshStandardMaterial({ color: 0xc69a4e, metalness: 0.8, roughness: 0.3 }), dark = new THREE.MeshStandardMaterial({ color: 0x1b2326, metalness: 0.6, roughness: 0.5 });
+    const drum = new THREE.Group(); drum.position.set(0, -0.77, -0.36); gun.add(drum);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.2, 12), gold); body.rotation.x = Math.PI / 2; drum.add(body);
+    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, c = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.215, 6), dark); c.rotation.x = Math.PI / 2; c.position.set(Math.cos(a) * 0.07, Math.sin(a) * 0.07, 0); drum.add(c); }
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.012, 6, 14), gold); ring.position.set(0, -0.77, -0.93); gun.add(ring);
+    gun.userData.kitDrum = drum;
+    gun.traverse(o => { if (o.geometry && o.geometry.type === "TorusGeometry" && o.material && o.material.color && !gun.userData.kitCoil && o !== ring) gun.userData.kitCoil = o; });
+  }
+  function havenKitUpdateGun(delta) {
+    const gun = explorerEquipment.gun; if (!gun) return;
+    havenKitDecorateGun();
+    const m = HAVEN_SIDEARM_MODES[HAVEN_KIT.mode];
+    if (gun.userData.kitCoil && gun.userData.kitCoil.material && gun.userData.kitCoil.material.color) gun.userData.kitCoil.material.color.setHex(m.color);
+    const d = gun.userData.kitDrum;
+    if (d) { const target = gun.userData.kitSpin || 0; d.rotation.z += (target - d.rotation.z) * Math.min(1, delta * 14); }
+  }
+
+  // ---- NPCs: citizens, passengers, princesses (patrol, panic when the dragon-lizard attacks) ----
+  function havenKitUpdateNPCs(delta, time) {
+    const alarm = HAVEN_KIT.alarm && HAVEN_KIT.alarm.until > HAVEN_KIT.clock ? HAVEN_KIT.alarm : null;
+    const playerWorld = playerAvatar ? playerAvatar.getWorldPosition(new THREE.Vector3()) : null;
+    for (const n of HAVEN_KIT.npcs) {
+      if (n.group.visible === false) continue;
+      if (playerWorld && n.group.getWorldPosition(new THREE.Vector3()).distanceTo(playerWorld) > 120) continue;
+      n.clock += delta * (alarm ? 2.6 : 1);
+      const panic = !!(alarm && n.kind !== "princess");
+      if (n.body && n.range > 0) {
+        n.body.position.x = Math.sin(n.clock * 0.5 * n.speed) * n.range * (panic ? 1.4 : 1);
+        const dir = Math.cos(n.clock * 0.5 * n.speed) >= 0 ? 1 : -1; n.body.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      }
+      const swing = (n.range > 0 ? 0.55 : 0.04) * (panic ? 1.5 : 1);
+      if (n.legs) n.legs.forEach((l, i) => { l.rotation.x = Math.sin(n.clock * 5 * n.speed + (i ? Math.PI : 0)) * swing; });
+      if (n.arms) n.arms.forEach((a, i) => { a.rotation.x = panic ? -2.6 + Math.sin(time * 0.02 + i) * 0.4 : Math.sin(n.clock * 5 * n.speed + (i ? 0 : Math.PI)) * swing * 0.8; });
+      if (n.sway && n.body) n.body.rotation.z = Math.sin(time * 0.0012 + n.clock) * 0.025;
+    }
+  }
+  function havenKitTalk() {
+    if (!playerAvatar) return { ok: false, reason: "not ready" };
+    const p = playerAvatar.getWorldPosition(new THREE.Vector3());
+    let best = null, bd = 4.5;
+    for (const n of HAVEN_KIT.npcs) { const d = n.group.getWorldPosition(new THREE.Vector3()).distanceTo(p); if (d < bd) { bd = d; best = n; } }
+    if (!best) { setStatus("TALK // NOBODY CLOSE ENOUGH"); return { ok: false, reason: "nobody near" }; }
+    const lines = best.lines && best.lines.length ? best.lines : ["Howdy."]; best.talks = (best.talks || 0) + 1;
+    let line = lines[(best.talks - 1) % lines.length];
+    if (best.kind === "princess") havenKitAdvance("royal-audience");
+    if (best.kind === "passenger") { try { const st = havenEquatorialFrontier && havenEquatorialFrontier.railwayStatus(); if (st && st.nextStation) line += " Next stop: " + st.nextStation.name + " in " + Math.round(st.nextStation.etaSeconds) + " s."; } catch (_) {} }
+    setStatus((best.name + ": " + line).toUpperCase());
+    return { ok: true, npc: best.name, line };
+  }
+
+  // ---- visibility (horizon) culling: the planet is tiny, so most things are over the horizon ----
+  function havenKitUpdateCull() {
+    if (!camera || !planetWorld) return;
+    const Rr = CONFIG.planetRadius, cam = planetWorld.worldToLocal(camera.getWorldPosition(new THREE.Vector3())), camR = cam.length(), nCam = cam.clone().divideScalar(camR || 1);
+    const camH = Math.max(0, camR - Rr);
+    for (const e of HAVEN_KIT.cull) {
+      const ang = Math.acos(Math.max(-1, Math.min(1, nCam.dot(e.dir))));
+      e.object.visible = ang < havenKitVisibleAngle(Rr, camH, e.height, e.radius);
+    }
+    for (const c of HAVEN_KIT.creatures) {
+      if (c.mode === "ridden" || c.state === "attack") { c.group.visible = true; continue; }
+      const local = planetWorld.worldToLocal(havenKitWorldOf(c)), l = local.length();
+      c.group.visible = Math.acos(Math.max(-1, Math.min(1, nCam.dot(local.divideScalar(l || 1))))) < havenKitVisibleAngle(Rr, camH, 8 + c.species.lift * 2, 14);
+    }
+  }
+
+  // ---- runtime: HUD (touch-first), keys, actions ----
+  function havenKitEnsureUI() {
+    if (HAVEN_KIT.ui || typeof document === "undefined") return;
+    try { const saved = JSON.parse(localStorage.getItem("kr-ledger") || "null"); if (saved) { Object.assign(HAVEN_KIT.progress, saved.progress || {}); Object.assign(HAVEN_KIT.done, saved.done || {}); } } catch (_) {}
+    const mkBtn = (label, big) => { const b = document.createElement("button"); b.type = "button"; b.textContent = label; Object.assign(b.style, { font: "bold " + (big ? 15 : 12) + "px monospace", color: "#ffe9b0", background: "rgba(70,44,22,.94)", border: "2px solid #c69a4e", borderRadius: "10px", padding: big ? "14px 10px" : "10px 8px", minWidth: "74px", minHeight: big ? "58px" : "44px", touchAction: "manipulation", letterSpacing: "1px" }); return b; };
+    const col = document.createElement("div"); col.id = "kr-frontier-controls";
+    Object.assign(col.style, { position: "fixed", right: "8px", top: "30%", zIndex: "120", display: "none", flexDirection: "column", gap: "8px", alignItems: "stretch", touchAction: "none", userSelect: "none" });
+    const info = document.createElement("div"); Object.assign(info.style, { font: "bold 11px monospace", color: "#ffe9b0", background: "rgba(24,18,14,.88)", border: "1px solid #c69a4e", borderRadius: "6px", padding: "5px 7px", textAlign: "center", maxWidth: "150px" });
+    const rideBtn = mkBtn("RIDE", true), gallopBtn = mkBtn("GALLOP", false), autoBtn = mkBtn("AUTO", false), callBtn = mkBtn("CALL HORSE", false), talkBtn = mkBtn("TALK", false);
+    const weaponBtn = mkBtn("WEAPON ▾", true), fireBtn = mkBtn("FIRE", true); fireBtn.style.background = "rgba(150,40,30,.95)";
+    const menu = document.createElement("div"); Object.assign(menu.style, { display: "none", flexDirection: "column", gap: "4px", background: "rgba(24,18,14,.96)", border: "2px solid #c69a4e", borderRadius: "10px", padding: "6px" });
+    const rows = HAVEN_SIDEARM_MODES.map(m => { const r = mkBtn(m.label, false); r.dataset.mode = m.id; r.style.textAlign = "left"; r.style.borderColor = "#" + m.color.toString(16).padStart(6, "0"); r.addEventListener("click", () => { havenKitSetMode(m.id); menu.style.display = "none"; }); menu.appendChild(r); return r; });
+    const stop = e => { e.stopPropagation(); };
+    for (const b of [rideBtn, gallopBtn, autoBtn, callBtn, talkBtn, weaponBtn, fireBtn, menu, ...rows]) { b.addEventListener("pointerdown", stop); b.addEventListener("touchstart", stop, { passive: true }); }
+    rideBtn.addEventListener("click", () => havenKitToggleMount()); callBtn.addEventListener("click", () => havenKitCallHorses()); talkBtn.addEventListener("click", () => havenKitTalk());
+    autoBtn.addEventListener("click", () => { HAVEN_KIT.auto = !HAVEN_KIT.auto; setStatus("AUTO-RIDE // " + (HAVEN_KIT.auto ? "THE CREATURE CARRIES YOU" : "YOU STEER")); });
+    weaponBtn.addEventListener("click", () => { menu.style.display = menu.style.display === "none" ? "flex" : "none"; });
+    fireBtn.addEventListener("pointerdown", e => { e.preventDefault(); fireRayGun(); });
+    gallopBtn.addEventListener("pointerdown", e => { e.preventDefault(); HAVEN_KIT.gallopHeld = true; }); for (const ev of ["pointerup", "pointercancel", "pointerleave"]) gallopBtn.addEventListener(ev, () => { HAVEN_KIT.gallopHeld = false; });
+    col.append(info, talkBtn, rideBtn, gallopBtn, autoBtn, callBtn, menu, weaponBtn, fireBtn); document.body.appendChild(col);
+    // ledger + alerts + train marker (top-left)
+    const top = document.createElement("div"); top.id = "kr-frontier-top";
+    Object.assign(top.style, { position: "fixed", left: "8px", top: "96px", zIndex: "119", display: "none", flexDirection: "column", gap: "6px", maxWidth: "min(300px, 60vw)", font: "bold 11px monospace", color: "#ffe9b0" });
+    const trainLine = document.createElement("div"); Object.assign(trainLine.style, { background: "rgba(24,18,14,.88)", border: "1px solid #c69a4e", borderRadius: "6px", padding: "5px 7px" });
+    const ledgerBtn = mkBtn("LEDGER", false); ledgerBtn.style.minHeight = "36px"; const panel = document.createElement("div"); Object.assign(panel.style, { display: "none", background: "rgba(24,18,14,.95)", border: "2px solid #c69a4e", borderRadius: "8px", padding: "8px", lineHeight: "1.45" });
+    ledgerBtn.addEventListener("click", () => { panel.style.display = panel.style.display === "none" ? "block" : "none"; });
+    for (const b of [ledgerBtn, panel]) { b.addEventListener("pointerdown", stop); b.addEventListener("touchstart", stop, { passive: true }); }
+    const alertBox = document.createElement("div"); Object.assign(alertBox.style, { display: "none", background: "rgba(120,20,20,.95)", border: "2px solid #ff6b5e", borderRadius: "8px", padding: "7px", color: "#fff" });
+    alertBox.addEventListener("click", () => { alertBox.style.display = "none"; });
+    top.append(trainLine, ledgerBtn, panel, alertBox); document.body.appendChild(top);
+    HAVEN_KIT.ui = { col, info, rideBtn, gallopBtn, autoBtn, callBtn, talkBtn, weaponBtn, fireBtn, menu, rows, top, trainLine, ledgerBtn, panel, alertBox, shownAlerts: 0 };
+  }
+  function havenKitTrainReadout() {
+    try {
+      const fr = havenEquatorialFrontier; if (!fr || !fr.root) return "TRAIN: NOT RUNNING";
+      const loco = fr.root.getObjectByName("haven-long-haul-locomotive"); if (!loco) return "TRAIN: NOT RUNNING";
+      const wp = loco.getWorldPosition(new THREE.Vector3()), pp = playerAvatar.getWorldPosition(new THREE.Vector3()), d = wp.distanceTo(pp);
+      const st = fr.railwayStatus(), nx = st.nextStation;
+      return "TRAIN " + (d > 9999 ? ">9999" : Math.round(d)) + " M" + (nx ? " · NEXT " + nx.name + " " + Math.round(nx.etaSeconds) + "s" : "") + (st.stationDwell && st.stationDwell.active ? " · BOARDING" : "");
+    } catch (_) { return "TRAIN: ?"; }
+  }
+  function havenKitUpdateUI() {
+    const ui = HAVEN_KIT.ui; if (!ui) return;
+    const active = !!(onFoot && !buggyMode && !playerInSpaceFlight && !stationInteriorMode && playerAvatar);
+    ui.col.style.display = active ? "flex" : "none"; ui.top.style.display = (onFoot && playerAvatar) ? "flex" : "none";
+    if (HAVEN_KIT.alerts.length > ui.shownAlerts) { ui.shownAlerts = HAVEN_KIT.alerts.length; ui.alertBox.textContent = "⚠ SYSTEM ALERT (tap to hide): " + HAVEN_KIT.alerts.slice(-3).join(" | "); ui.alertBox.style.display = "block"; }
+    if (!active) return;
+    const m = HAVEN_SIDEARM_MODES[HAVEN_KIT.mode], dots = "●".repeat(HAVEN_KIT.chambers) + "○".repeat(6 - HAVEN_KIT.chambers);
+    const near = HAVEN_KIT.riding ? null : havenKitNearestMount(playerAvatar.position);
+    ui.info.textContent = m.label + " " + dots + (HAVEN_KIT.riding ? " · STAM " + Math.round(HAVEN_KIT.stamina * 100) + "%" + (HAVEN_KIT.exhausted ? " (WINDED)" : "") : "");
+    ui.rideBtn.textContent = HAVEN_KIT.riding ? "DISMOUNT" : (near ? (near.horse.species.vehicle ? "DRIVE " : "RIDE ") + near.horse.name.toUpperCase() : "RIDE");
+    ui.rideBtn.style.opacity = HAVEN_KIT.riding || near ? "1" : "0.6";
+    ui.gallopBtn.style.display = HAVEN_KIT.riding ? "block" : "none"; ui.autoBtn.style.display = HAVEN_KIT.riding && HAVEN_KIT.riding.species.walk > 0 ? "block" : "none";
+    ui.autoBtn.textContent = HAVEN_KIT.auto ? "AUTO: ON" : "AUTO"; ui.callBtn.style.display = HAVEN_KIT.riding ? "none" : "block";
+    ui.weaponBtn.textContent = "WEAPON: " + m.label + " ▾"; ui.rows.forEach(r => { r.style.opacity = r.dataset.mode === m.id ? "1" : "0.75"; });
+    const p = playerAvatar.getWorldPosition(new THREE.Vector3()); ui.talkBtn.style.display = HAVEN_KIT.npcs.some(n => n.group.visible !== false && n.group.getWorldPosition(new THREE.Vector3()).distanceTo(p) < 4.5) ? "block" : "none";
+    ui.trainLine.textContent = havenKitTrainReadout();
+    if (HAVEN_KIT.alarm && HAVEN_KIT.alarm.until > HAVEN_KIT.clock) ui.trainLine.textContent = "⚠ DRAGON-LIZARD AT " + String(HAVEN_KIT.alarm.name).toUpperCase() + " — LASSO IT!";
+    if (ui.panel.style.display !== "none") ui.panel.innerHTML = "<b>FRONTIER LEDGER</b><br>" + HAVEN_QUESTS.map(q => (HAVEN_KIT.done[q.id] ? "✅ " : "⬜ ") + q.title + " " + (HAVEN_KIT.progress[q.id] || 0) + "/" + q.goal + " (+" + q.reward + ")<br><span style='opacity:.75'>" + q.text + "</span>").join("<br>") + "<br><b>CREDITS: " + (typeof ranchGame !== "undefined" && ranchGame ? ranchGame.credits : "?") + "</b>";
+  }
+  function havenKitAddListeners() {
+    if (HAVEN_KIT.listenersAdded || typeof document === "undefined") return; HAVEN_KIT.listenersAdded = true;
+    document.addEventListener("keydown", e => {
+      if (isTyping() || e.repeat && e.key !== "Shift") return;
+      const k = e.key.toLowerCase();
+      if (k === "m") { havenKitToggleMount(); e.preventDefault(); }
+      else if (k === "c") { havenKitCallHorses(); e.preventDefault(); }
+      else if (k === "z") { havenKitCycleMode(e.shiftKey ? -1 : 1); e.preventDefault(); }
+      else if (k === "t") { havenKitTalk(); e.preventDefault(); }
+      else if (k === "l") { if (HAVEN_KIT.ui) HAVEN_KIT.ui.panel.style.display = HAVEN_KIT.ui.panel.style.display === "none" ? "block" : "none"; e.preventDefault(); }
+      else if (k === "shift") HAVEN_KIT.gallopHeld = true;
+    });
+    document.addEventListener("keyup", e => { if (e.key === "Shift") HAVEN_KIT.gallopHeld = false; });
+  }
+  function havenKitRegisterActions() {
+    if (HAVEN_KIT.actionsRegistered) return; HAVEN_KIT.actionsRegistered = true;
+    ActionService.register("horse_toggle", { description: "Mount the nearest rideable creature (horse, yeti, dragon-lizard, wagon) in reach, or dismount if riding. Tie horses up outside buildings.", available: () => HAVEN_KIT.riding ? true : havenKitCanRide(), run: () => havenKitToggleMount() });
+    ActionService.register("horse_call", { description: "Whistle for the nearest horse within 140 m; it trots to you or gallops in from another deck.", available: () => havenKitCanRide(), run: () => havenKitCallHorses() });
+    ActionService.register("horse_gallop", { description: "While riding, hold or release gallop (stamina limited).", params: { on: "boolean" }, available: () => HAVEN_KIT.riding ? true : "not riding", run: (p) => { HAVEN_KIT.gallopHeld = p && p.on !== false; return { gallopHeld: HAVEN_KIT.gallopHeld, stamina: Number(HAVEN_KIT.stamina.toFixed(2)) }; } });
+    ActionService.register("horse_auto", { description: "While riding a walking creature, let it carry you (autopilot) or take the reins back.", params: { on: "boolean" }, available: () => HAVEN_KIT.riding ? true : "not riding", run: (p) => { HAVEN_KIT.auto = !(p && p.on === false); return { auto: HAVEN_KIT.auto }; } });
+    ActionService.register("sidearm_mode", { description: "Set or cycle the weapon: ray, harvest, survey, flare, call, lasso.", params: { mode: "optional mode id" }, available: needFoot, run: (p) => (p && p.mode) ? havenKitSetMode(String(p.mode).toLowerCase()) : havenKitCycleMode(1) });
+    ActionService.register("sidearm_fire", { description: "Fire the current weapon (harvest gathers aimed resources; survey identifies and marks; flare lights an area; call whistles a horse; lasso tames a creature and hauls you onto its back). On a dragon-lizard it breathes fire.", available: needFoot, run: () => { fireRayGun(); return { mode: HAVEN_SIDEARM_MODES[HAVEN_KIT.mode].id, chambers: HAVEN_KIT.chambers }; } });
+    ActionService.register("talk_nearby", { description: "Talk to the nearest citizen, passenger or princess within 4.5 m.", available: needFoot, run: () => havenKitTalk() });
+    ActionService.register("frontier_ledger", { description: "Report quest progress, credits, creatures and any system alerts.", run: () => ({ quests: HAVEN_QUESTS.map(q => ({ id: q.id, title: q.title, progress: HAVEN_KIT.progress[q.id] || 0, goal: q.goal, done: !!HAVEN_KIT.done[q.id], reward: q.reward })), credits: (typeof ranchGame !== "undefined" && ranchGame) ? ranchGame.credits : null, alerts: HAVEN_KIT.alerts.slice(-5), creatures: HAVEN_KIT.creatures.map(c => ({ id: c.id, name: c.name, species: c.species.id, mode: c.mode, tamed: c.tamed })), train: havenKitTrainReadout() }) });
+    ActionService.register("sidearm_status", { description: "Report weapon mode, chambers and the last survey result, plus rider state.", run: () => ({ mode: HAVEN_SIDEARM_MODES[HAVEN_KIT.mode].id, chambers: HAVEN_KIT.chambers, lastSurvey: HAVEN_KIT.lastSurvey, riding: HAVEN_KIT.riding ? HAVEN_KIT.riding.id : null, stamina: Number(HAVEN_KIT.stamina.toFixed(2)), horses: HAVEN_KIT.creatures.map(h => ({ id: h.id, name: h.name, mode: h.mode })) }) });
+  }
+  // Called once per frame from updateEquipment.
+  function havenKitUpdate(delta, time) {
+    if (!HAVEN_KIT.booted) {
+      HAVEN_KIT.booted = true;
+      havenGuard("frontier kit init", () => { havenKitRegisterActions(); havenKitEnsureUI(); havenKitAddListeners(); });
+      havenGuard("world boot", () => { if (typeof havenKitWorldBoot === "function") havenKitWorldBoot(); });
+    }
+    delta = Math.min(0.1, Math.max(0, delta || 0)); HAVEN_KIT.clock += delta;
+    havenGuard("chambers", () => havenKitChamberStep(HAVEN_KIT, delta));
+    havenGuard("ride", () => havenKitUpdateRide(delta));
+    havenGuard("creatures", () => havenKitUpdateCreatures(delta, time));
+    havenGuard("breath", () => { for (const c of HAVEN_KIT.creatures) if (c.rideBreath && performance.now() > (c.breathUntil || 0)) c.rideBreath = false; havenKitUpdateFlames(delta); });
+    havenGuard("npcs", () => havenKitUpdateNPCs(delta, time));
+    havenGuard("flares", () => havenKitUpdateFlares(delta));
+    havenGuard("gun", () => havenKitUpdateGun(delta));
+    havenGuard("world", () => { if (typeof havenKitUpdateWorld === "function") havenKitUpdateWorld(delta, time); });
+    HAVEN_KIT.cullClock -= delta; if (HAVEN_KIT.cullClock <= 0) { HAVEN_KIT.cullClock = 0.4; havenGuard("cull", () => havenKitUpdateCull()); }
+    HAVEN_KIT.uiClock -= delta; if (HAVEN_KIT.uiClock <= 0) { HAVEN_KIT.uiClock = 0.15; havenGuard("ui", () => { havenKitUpdateUI(); if (stationInteriorMode && stationWalkRoot && stationWalkRoot.userData && stationWalkRoot.userData.krTrainInterior) havenKitAdvance("all-aboard"); }); }
+  }
+
+  // ============================================================
+  // HAVEN WORLD CONTENT // v0.6.196 — Frostpeak, Dustwater, the sea road, creatures and townsfolk
+  // ============================================================
+  const HAVEN_FROSTPEAK = Object.freeze({ x: 0, y: 0, z: -1, radius: 150, height: 12 });   // mountain centre: Station 9 (lon 3*pi/2, lat 0)
+
+  // ---- people ----
+  const HAVEN_SKIN = Object.freeze([0xf1c9a5, 0xd9a47c, 0xa8744f, 0x7b4f33, 0xe6b894]);
+  function havenBuildPerson(spec) {
+    const group = new THREE.Group(), body = new THREE.Group(); group.add(body);
+    const skin = havenMat(HAVEN_SKIN[(spec.skin || 0) % HAVEN_SKIN.length]), cloth = havenMat(spec.color || 0x6aa5d8), dark = havenMat(0x2a2623), light = havenMat(0xf2e9d8);
+    const add = (geo, mat, x, y, z, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; (parent || body).add(m); return m; };
+    const legs = [];
+    for (const sx of [-1, 1]) { const p = new THREE.Group(); p.position.set(sx * 0.16, 0.85, 0); body.add(p); add(new THREE.BoxGeometry(0.2, 0.85, 0.22), spec.kind === "princess" ? cloth : dark, 0, -0.42, 0, p); legs.push(p); }
+    add(new THREE.BoxGeometry(0.56, 0.7, 0.3), cloth, 0, 1.2, 0);
+    const arms = [];
+    for (const sx of [-1, 1]) { const p = new THREE.Group(); p.position.set(sx * 0.37, 1.5, 0); body.add(p); add(new THREE.BoxGeometry(0.14, 0.62, 0.16), cloth, 0, -0.3, 0, p); add(new THREE.BoxGeometry(0.15, 0.15, 0.17), skin, 0, -0.66, 0, p); arms.push(p); }
+    add(new THREE.BoxGeometry(0.3, 0.32, 0.3), skin, 0, 1.78, 0);
+    if (spec.kind === "princess") {
+      add(new THREE.ConeGeometry(0.72, 1.45, 12), cloth, 0, 0.72, 0);
+      add(new THREE.BoxGeometry(0.36, 0.55, 0.12), havenMat(spec.hair || 0x6b3a1f), 0, 1.6, -0.2);
+      const gold = havenMat(0xe8c14a, { metalness: 0.8, roughness: 0.3 });
+      for (let i = 0; i < 5; i++) { const a = (i - 2) * 0.5; add(new THREE.ConeGeometry(0.05, 0.16, 4), gold, Math.sin(a) * 0.16, 1.98, Math.cos(a) * 0.05 - 0.02); }
+      add(new THREE.SphereGeometry(0.06, 6, 5), new THREE.MeshBasicMaterial({ color: 0xff7fd8 }), 0, 1.5, 0.17);
+    } else if (spec.kind === "guard") {
+      add(new THREE.BoxGeometry(0.4, 0.3, 0.4), havenMat(0x9aa5ab, { metalness: 0.6 }), 0, 1.99, 0); add(new THREE.BoxGeometry(0.05, 1.7, 0.05), havenMat(0xcfd8dc, { metalness: 0.7 }), 0.5, 1.0, 0.1);
+    } else {
+      add(new THREE.CylinderGeometry(0.36, 0.36, 0.05, 10), dark, 0, 1.93, 0); add(new THREE.CylinderGeometry(0.2, 0.22, 0.2, 10), dark, 0, 2.03, 0);
+      if (spec.kind === "passenger") add(new THREE.BoxGeometry(0.34, 0.26, 0.12), havenMat(0x8a5a2b), 0.42, 0.18, 0.1);
+    }
+    add(new THREE.BoxGeometry(0.06, 0.06, 0.04), dark, -0.07, 1.8, 0.16); add(new THREE.BoxGeometry(0.06, 0.06, 0.04), dark, 0.07, 1.8, 0.16);
+    return { group, body, legs, arms };
+  }
+  // list: [{kind,name,x,z,y,yaw,color,range,lines}] in the site's planar frame
+  function havenSpawnNPCs(ctx, list, siteKey) {
+    list.forEach((e, i) => {
+      const p = havenBuildPerson({ kind: e.kind, color: e.color, skin: i, hair: e.kind === "princess" ? [0x6b3a1f, 0xf0d890, 0x1a1a22, 0xb23a48][i % 4] : undefined });
+      ctx.put(p.group, e.x, e.z, e.y || 0); p.group.rotateY(e.yaw || 0); ctx.root.add(p.group);
+      const npc = { group: p.group, body: p.body, legs: p.legs, arms: p.arms, kind: e.kind, name: e.name, lines: e.lines, range: e.range === undefined ? (e.kind === "citizen" ? 4 : 0) : e.range, speed: 0.7 + Math.random() * 0.5, clock: Math.random() * 6, sway: e.kind === "princess", site: siteKey };
+      HAVEN_KIT.npcs.push(npc);
+      ctx.reg(p.group, "haven-npc-" + HAVEN_KIT.npcs.length, "npc", e.name, { kind: e.kind, site: siteKey });
+    });
+  }
+
+  // ---- creatures ----
+  function havenBuildYeti(spec) {
+    const g = new THREE.Group();
+    const fur = havenMat(0xf1f6fa, { roughness: 1 }), shade = havenMat(0xcfdbe6, { roughness: 1 }), face = havenMat(0x9fb6c8), eye = new THREE.MeshBasicMaterial({ color: 0x7fe8ff }), tooth = havenMat(0xffffff);
+    const add = (geo, mat, x, y, z, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; (parent || g).add(m); return m; };
+    const torso = add(new THREE.BoxGeometry(1.7, 1.9, 1.1), fur, 0, 2.1, 0);
+    add(new THREE.BoxGeometry(1.5, 0.8, 1.0), shade, 0, 1.3, 0.05);
+    for (let i = 0; i < 7; i++) add(new THREE.BoxGeometry(0.4, 0.5, 0.3), shade, -0.65 + (i % 4) * 0.45, 2.7 - Math.floor(i / 4) * 0.7, -0.55);
+    const head = new THREE.Group(); head.position.set(0, 3.55, 0.15); g.add(head);
+    add(new THREE.BoxGeometry(1.0, 0.95, 0.95), fur, 0, 0, 0, head); add(new THREE.BoxGeometry(0.85, 0.5, 0.2), face, 0, -0.1, 0.5, head); add(new THREE.BoxGeometry(1.1, 0.2, 0.3), shade, 0, 0.3, 0.45, head);
+    for (const sx of [-1, 1]) { add(new THREE.BoxGeometry(0.16, 0.12, 0.08), eye, sx * 0.25, 0.1, 0.56, head); add(new THREE.ConeGeometry(0.07, 0.3, 5), tooth, sx * 0.2, -0.38, 0.55, head).rotation.x = Math.PI; }
+    const arms = [], legs = [];
+    for (const sx of [-1, 1]) {
+      const a = new THREE.Group(); a.position.set(sx * 1.05, 2.9, 0); g.add(a); add(new THREE.BoxGeometry(0.62, 2.3, 0.62), fur, 0, -1.05, 0, a); add(new THREE.BoxGeometry(0.75, 0.55, 0.75), shade, 0, -2.3, 0, a); arms.push(a);
+      const l = new THREE.Group(); l.position.set(sx * 0.5, 1.4, 0); g.add(l); add(new THREE.BoxGeometry(0.72, 1.4, 0.78), fur, 0, -0.6, 0, l); add(new THREE.BoxGeometry(0.85, 0.3, 1.1), shade, 0, -1.4, 0.15, l); legs.push(l);
+    }
+    g.userData.creature = { legs, arms, bob: (time, speed) => { torso.position.y = 2.1 + Math.sin(time * 0.003) * 0.03 + (speed > 0.3 ? Math.abs(Math.sin(time * 0.008)) * 0.12 : 0); head.rotation.y = Math.sin(time * 0.0007) * 0.25; } };
+    g.scale.setScalar(2.0);
+    return g;
+  }
+  function havenBuildAlien(spec) {
+    const g = new THREE.Group();
+    const gel = new THREE.MeshStandardMaterial({ color: spec.color || 0x6fd8ff, transparent: true, opacity: 0.78, emissive: 0x1a5f8a, emissiveIntensity: 0.6, roughness: 0.2 }), eye = new THREE.MeshBasicMaterial({ color: 0xff4fd8 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.85, 10, 8), gel); body.position.y = 0.9; body.scale.set(1, 0.85, 1); g.add(body);
+    for (let i = 0; i < 3; i++) { const a = new THREE.Group(); a.position.set((i - 1) * 0.35, 1.5, 0.45); g.add(a); const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.55, 5), gel); stalk.position.y = 0.27; a.add(stalk); const e = new THREE.Mesh(new THREE.SphereGeometry(0.13, 6, 5), eye); e.position.y = 0.58; a.add(e); }
+    for (let i = 0; i < 4; i++) { const l = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.05, 0.45, 5), gel); l.position.set(Math.cos(i * 1.57 + 0.8) * 0.55, 0.22, Math.sin(i * 1.57 + 0.8) * 0.55); g.add(l); }
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), new THREE.MeshBasicMaterial({ color: 0xbff4ff })); crystal.position.set(0, 1.05, 0); g.add(crystal);
+    g.userData.creature = { bob: (time, speed, c) => { body.position.y = 0.9 + Math.abs(Math.sin(time * 0.004 + c.phase)) * 0.5; crystal.rotation.y = time * 0.003; } };
+    g.scale.setScalar(spec.scale || 1.4);
+    return g;
+  }
+  function havenBuildLizard(spec) {
+    const g = new THREE.Group();
+    const skin = havenMat(0x4c8a3a, { roughness: 0.9 }), belly = havenMat(0xd8c77a), spike = havenMat(0xd8552b), horn = havenMat(0xf0e6c0), claw = havenMat(0xe9e2cf), eye = new THREE.MeshBasicMaterial({ color: 0xffe14a }), flame = new THREE.MeshBasicMaterial({ color: 0xff6a1a });
+    const add = (geo, mat, x, y, z, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; (parent || g).add(m); return m; };
+    add(new THREE.BoxGeometry(2.6, 2.0, 3.6), skin, 0, 2.3, 0); add(new THREE.BoxGeometry(2.3, 1.3, 3.2), belly, 0, 1.55, 0.1); add(new THREE.BoxGeometry(2.4, 2.2, 2.2), skin, 0, 2.4, 2.4); add(new THREE.BoxGeometry(2.2, 1.8, 2.2), skin, 0, 2.2, -2.5);
+    for (let i = 0; i < 6; i++) add(new THREE.ConeGeometry(0.34, 0.9, 5), spike, 0, 3.6 + (i === 2 || i === 3 ? 0.25 : 0), 3 - i * 1.25);
+    // tail: tapering segments
+    const tail = new THREE.Group(); tail.position.set(0, 2.1, -3.5); g.add(tail);
+    let tz = 0; for (let i = 0; i < 5; i++) { const s = 1.9 - i * 0.3; add(new THREE.BoxGeometry(s, s * 0.85, 1.7), skin, 0, -i * 0.08, -tz - 0.85, tail); tz += 1.6; }
+    add(new THREE.ConeGeometry(0.5, 1.4, 5), spike, 0, 0.2, -tz - 1.2, tail).rotation.x = -Math.PI / 2;
+    // two necks and heads
+    const mouths = [], necks = [];
+    for (const sx of [-1, 1]) {
+      const neck = new THREE.Group(); neck.position.set(sx * 0.9, 3.2, 3.5); g.add(neck); necks.push(neck);
+      add(new THREE.BoxGeometry(0.85, 1.7, 0.9), skin, sx * 0.2, 0.9, 0.3, neck).rotation.x = -0.35; add(new THREE.BoxGeometry(0.8, 1.6, 0.85), skin, sx * 0.35, 2.4, 0.95, neck).rotation.x = -0.15;
+      const head = new THREE.Group(); head.position.set(sx * 0.45, 3.4, 1.5); neck.add(head);
+      add(new THREE.BoxGeometry(1.2, 0.95, 1.4), skin, 0, 0, 0.35, head); add(new THREE.BoxGeometry(1.0, 0.4, 1.1), belly, 0, -0.5, 0.45, head);
+      for (const ex of [-1, 1]) { add(new THREE.BoxGeometry(0.22, 0.2, 0.14), eye, ex * 0.38, 0.25, 0.95, head); add(new THREE.ConeGeometry(0.16, 0.8, 5), horn, ex * 0.35, 0.8, 0.0, head); }
+      const mouth = new THREE.Object3D(); mouth.position.set(0, -0.2, 1.15); head.add(mouth); mouths.push(mouth); add(new THREE.SphereGeometry(0.25, 6, 5), flame, 0, -0.2, 1.05, head);
+    }
+    // the beefy arm, little wings, four stout legs
+    const bigArm = new THREE.Group(); bigArm.position.set(1.6, 2.8, 2.2); g.add(bigArm); add(new THREE.BoxGeometry(0.9, 0.9, 2.2), skin, 0.4, 0, 0.8, bigArm).rotation.y = 0.2; add(new THREE.BoxGeometry(1.0, 0.8, 0.9), skin, 0.55, 0, 2.0, bigArm); add(new THREE.ConeGeometry(0.15, 0.5, 4), claw, 0.55, 0.45, 2.6, bigArm);
+    for (const sx of [-1, 1]) { const w = add(new THREE.BoxGeometry(0.15, 1.8, 1.6), havenMat(0x7d3b2b), sx * 1.4, 3.9, 0.2); w.rotation.z = sx * 0.6; }
+    const legs = [];
+    for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) { const l = new THREE.Group(); l.position.set(sx * 1.3, 1.6, sz * 1.6); g.add(l); add(new THREE.BoxGeometry(0.95, 1.7, 1.05), skin, 0, -0.75, 0, l); for (let k = -1; k <= 1; k++) add(new THREE.ConeGeometry(0.1, 0.4, 4), claw, k * 0.3, -1.6, 0.55, l).rotation.x = Math.PI / 2; legs.push(l); }
+    g.userData.creature = { legs, mouths, tail, bob: (time, speed, c) => { tail.rotation.y = Math.sin(time * 0.0018) * 0.25; necks[0].rotation.y = Math.sin(time * 0.0011) * 0.18; necks[1].rotation.y = -Math.sin(time * 0.0013 + 1) * 0.18; bigArm.rotation.x = Math.sin(time * 0.002) * 0.2 - 0.1; } };
+    g.scale.setScalar(spec.scale || 3.0);
+    return g;
+  }
+  function havenBuildWagon(spec) {
+    const g = new THREE.Group();
+    const wood = havenMat(0x8a5737), dark = havenMat(0x493126), canvas = havenMat(spec.cover || 0xe9dcc0, { roughness: 1 }), iron = havenMat(0x59636a, { metalness: 0.5 });
+    const add = (geo, mat, x, y, z, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; (parent || g).add(m); return m; };
+    add(new THREE.BoxGeometry(2.0, 0.25, 4.2), wood, 0, 1.0, -0.6);
+    for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.12, 0.9, 4.2), wood, sx * 1.0, 1.55, -0.6);
+    add(new THREE.BoxGeometry(2.0, 0.9, 0.12), wood, 0, 1.55, -2.7);
+    for (let i = 0; i < 4; i++) { const arch = add(new THREE.BoxGeometry(2.1, 1.35, 0.12), canvas, 0, 2.7, -2.4 + i * 1.2); arch.scale.set(1, 1, 1); }
+    add(new THREE.BoxGeometry(2.1, 0.12, 4.2), canvas, 0, 3.4, -0.6);
+    add(new THREE.BoxGeometry(1.4, 0.18, 0.5), dark, 0, 1.5, 1.2); add(new THREE.BoxGeometry(1.4, 0.55, 0.12), dark, 0, 1.8, 0.98);
+    add(new THREE.BoxGeometry(0.14, 0.14, 3.0), dark, 0, 0.85, 2.4);
+    const wheels = [];
+    for (const [sx, sz, r] of [[-1.2, 0.9, 0.62], [1.2, 0.9, 0.62], [-1.2, -1.9, 0.78], [1.2, -1.9, 0.78]]) { const w = new THREE.Group(); w.position.set(sx, r, sz); g.add(w); const rim = add(new THREE.CylinderGeometry(r, r, 0.14, 14), dark, 0, 0, 0, w); rim.rotation.z = Math.PI / 2; for (let k = 0; k < 4; k++) { const spoke = add(new THREE.BoxGeometry(0.1, r * 1.9, 0.1), iron, 0, 0, 0, w); spoke.rotation.x = k * Math.PI / 4; } wheels.push(w); }
+    const legs = []; let neck = null, tail = null;
+    for (const [i, sx] of [-0.75, 0.75].entries()) {
+      const h = havenBuildHorse(HAVEN_HORSE_COATS[(spec.coat + i) % HAVEN_HORSE_COATS.length]); h.position.set(sx, 0, 4.4); h.scale.setScalar(1.0); g.add(h);
+      const parts = h.userData.horse; legs.push(...parts.legs); neck = neck || parts.neck; tail = tail || parts.tail;
+    }
+    const seat = new THREE.Group(); seat.position.set(0, 1.6, 1.2); g.add(seat);
+    g.userData.creature = { legs, neck, tail, seat, bob: (time, speed) => { const k = speed * 0.02; for (const w of wheels) w.rotation.x += k * (w.position.y > 0.7 ? 0.8 : 1); } };
+    return g;
+  }
+
+  // ---- placing things on a site (route wagons) ----
+  function havenKitSiteByKey(key) { return HAVEN_KIT.sites.find(s => s.key === key) || null; }
+  function havenKitSitePose(site, group, x, z, dirSign) {
+    const Rr = CONFIG.planetRadius;
+    const n = site.d0.clone().addScaledVector(site.ax, x / Rr).addScaledVector(site.az, z / Rr).normalize();
+    group.position.copy(n.clone().multiplyScalar(Rr + site.deckTop));
+    const xa = site.ax.clone().addScaledVector(n, -site.ax.dot(n)).normalize().multiplyScalar(dirSign || 1);
+    havenKitOrient(group, n, xa);
+  }
+  function havenKitUpdateRoute(c, delta) {
+    const r = c.route, site = havenKitSiteByKey(r.site); if (!site) return;
+    if (r.pause > 0) { r.pause -= delta; } else {
+      r.x += r.dir * r.speed * delta;
+      if (r.x > r.x1) { r.x = r.x1; r.dir = -1; r.pause = 5; } else if (r.x < r.x0) { r.x = r.x0; r.dir = 1; r.pause = 5; }
+    }
+    havenKitSitePose(site, c.group, r.x, r.dir > 0 ? -r.lane : r.lane, r.dir);
+    return r.pause > 0 ? 0 : r.speed;
+  }
+  function havenSpawnWagon(ctx, siteKey, o) {
+    const wagon = havenBuildWagon({ coat: o.coat || 0, cover: o.cover });
+    ctx.root.add(wagon);
+    const c = havenRegisterCreature(wagon, { species: "wagon", name: o.name || "Wagon" }, { site: siteKey, route: { site: siteKey, x: o.x, x0: o.x0, x1: o.x1, dir: o.dir || 1, speed: o.speed || 5, pause: o.pause || 0, lane: o.lane || 1.6 }, mode: "route" });
+    const driver = havenBuildPerson({ kind: "citizen", color: o.color || 0x8a5a2b, skin: o.skin || 0 });
+    driver.group.position.set(0, 0.2, 0); wagon.userData.creature.seat.add(driver.group); c.seat = wagon.userData.creature.seat;
+    HAVEN_KIT.npcs.push({ group: driver.group, body: driver.body, legs: driver.legs, arms: driver.arms, kind: "wagoneer", name: (o.name || "Wagoneer") + " (driver)", lines: ["Hop on! ...or take the reins yourself. M to mount."], range: 0, speed: 1, clock: 0, site: siteKey });
+    ctx.reg(wagon, c.id, "mount", c.name, { species: "wagon", route: siteKey, driveable: true });
+    return c;
+  }
+
+  // ---- site configs (all built by the shared deck-site builder) ----
+  function havenFrameFromDirection(c) {
+    const th = Math.atan2(c.z, c.x), ax = new THREE.Vector3(-Math.sin(th), 0, Math.cos(th)), d0 = c.clone().normalize();
+    return { d0, ax, az: new THREE.Vector3().crossVectors(ax, d0).normalize() };
+  }
+  function havenTownFramePoint(x, z) { return new THREE.Vector3(1, z / CONFIG.planetRadius, x / CONFIG.planetRadius).normalize(); }
+  function havenFootprints(spec) { return spec.buildings.map(b => ({ x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, name: b.name })); }
+  const HAVEN_ALPINE = Object.freeze({ stucco: 0xe4eef4, coral: 0x9fc5de, turquoise: 0x5aa0b8, lilac: 0xb7b0d8, cream: 0xdfe9ef, stone: 0x8fa0ad, metalWall: 0xaebcc6, ember2: 0x7b8a96, roof: 0xf2f7fb, trim: 0x3d5160, wood: 0x6a4a35, woodDark: 0x3a2c25, plankDark: 0x5c4a3f });
+  const HAVEN_ADOBE = Object.freeze({ stucco: 0xdcb27a, coral: 0xc2683a, turquoise: 0x2fa7a0, lilac: 0xa8552e, cream: 0xe9c98f, stone: 0xb08a60, metalWall: 0xc8a070, ember2: 0xa24a28, roof: 0x8c4a2a, trim: 0x5a3a22, wood: 0x8a5a33, woodDark: 0x4a301c, plankDark: 0x6a4a2a, plant: 0x7c9a3a });
+  function havenFrostpeakSite(o) {
+    const th = o.theta, C0 = DECK_TOWN, id = "haven-frostpeak";
+    const spec = havenDeckTownSpec({ frostpeak: { id } });
+    return Object.assign({}, C0, {
+      id, deckTop: o.deckTop, bounds: { x0: -64, x1: 64, z0: 4, z1: 176 }, d0: new THREE.Vector3(Math.cos(th), 0, Math.sin(th)), ax: new THREE.Vector3(-Math.sin(th), 0, Math.cos(th)), az: new THREE.Vector3(0, 1, 0),
+      zoneAt: (x, z) => { if (z < 22) return "platform"; if (z >= 44 && z < 52) return "street"; if (x >= -4 && x < 4 && z < 136) return "street"; if (z >= 126 && z < 136) return "plaza"; if (z >= 136) return "courtyard"; return "lot"; },
+      zoneColor: { platform: 0x51483d, street: 0xc9d7e0, lot: 0xe9f2f7, plaza: 0xdfeaf2, courtyard: 0xd9d3ee }, palette: HAVEN_ALPINE, spec, skipDeckReg: true, rootName: "Frostpeak Summit Village", rootKind: "railway-station-deck",
+      rootMeta: () => ({ stationIndex: 9, stationName: o.name, specialization: o.type, platformTopM: o.deckTop, theme: "alpine snow village + Starlight Castle" }),
+      pileGrid: ({ B }) => { const pts = []; for (let x = -60; x <= 60; x += 12) for (let z = 8; z <= 172; z += 12) pts.push([x, z]); return pts; },
+      extras: (ctx) => { const { B } = ctx; havenDeckRails(ctx, [[false, B.x0 + 0.1, B.z0, B.z1], [false, B.x1 - 0.1, B.z0, B.z1], [true, B.z1 - 0.1, B.x0, B.x1]]); havenDeckProps(ctx); },
+      kit: (ctx) => {
+        havenKitRegisterSite(ctx, "frostpeak", havenFootprints(spec), { town: true, name: "Frostpeak", maxHeight: o.deckTop + 40 });
+        havenSpawnHorses(ctx, "frostpeak", [{ x: -10, z: 40, yaw: 3.3, coat: 3 }]);
+        if (spec.npcs.length) havenSpawnNPCs(ctx, spec.npcs, "frostpeak");
+      }
+    });
+  }
+  function havenDustwaterSite() {
+    const C0 = DECK_TOWN, id = "haven-dustwater", c = havenFrameFromDirection(havenTownFramePoint(320, 58));
+    const spec = havenDeckTownSpec({ dustwater: { id } });
+    return Object.assign({}, C0, {
+      id, deckTop: C0.deckTop, bounds: { x0: -84, x1: 84, z0: -40, z1: 44 }, d0: c.d0, ax: c.ax, az: c.az,
+      zoneAt: (x, z) => { if (Math.abs(z) < 4) return "street"; if ((x >= -4 && x < 4) || (x >= -40 && x < -32) || (x >= 32 && x < 40)) return "street"; return "lot"; },
+      zoneColor: { street: 0xd9bf8e, lot: 0xc9a56e }, palette: HAVEN_ADOBE, spec, rootName: "Dustwater", rootMeta: () => ({ theme: "adobe desert bazaar town on the eastern mesa", lots: 8 }),
+      pileGrid: ({ B }) => { const pts = []; for (let x = B.x0 + 4; x <= B.x1 - 2; x += 12) for (let z = B.z0 + 4; z <= B.z1 - 2; z += 12) pts.push([x, z]); return pts; },
+      extras: (ctx) => { const { B } = ctx; havenDeckRails(ctx, [[true, B.z0 + 0.1, B.x0, B.x1], [true, B.z1 - 0.1, B.x0, B.x1], [false, B.x1 - 0.1, B.z0, B.z1], [false, B.x0 + 0.1, B.z0, -4], [false, B.x0 + 0.1, 4, B.z1]]); havenDeckProps(ctx); },
+      kit: (ctx) => {
+        havenKitRegisterSite(ctx, "dustwater", havenFootprints(spec), { town: true, name: "Dustwater", maxHeight: C0.deckTop + 24 });
+        havenSpawnHorses(ctx, "dustwater", [{ x: -44, z: 8.6, yaw: 3.3, coat: 1 }, { x: 42, z: -8.6, yaw: 0.2, coat: 5 }, { x: -2, z: 10, yaw: 2.9, coat: 4 }]);
+        havenSpawnNPCs(ctx, spec.npcs, "dustwater");
+      }
+    });
+  }
+  function havenTrailSite() {
+    const C0 = DECK_TOWN, id = "haven-sea-road", a = havenTownFramePoint(150, 66), b = havenTownFramePoint(236, 58);
+    const mid = a.clone().add(b).normalize(), t = b.clone().sub(a); t.addScaledVector(mid, -t.dot(mid)); const ax = t.normalize(), az = new THREE.Vector3().crossVectors(ax, mid).normalize();
+    const spec = havenDeckTownSpec({ trail: { id } });
+    return Object.assign({}, C0, {
+      id, deckTop: C0.deckTop, bounds: { x0: -50, x1: 50, z0: -5, z1: 5 }, d0: mid, ax, az, zoneAt: () => "street", zoneColor: { street: 0xa0784a }, palette: HAVEN_ADOBE, spec, rootName: "Sea Road (wagon trail)", rootMeta: () => ({ connects: ["haven-deck-town skyport", "dustwater"], lengthM: 100 }),
+      pileGrid: ({ B }) => { const pts = []; for (let x = B.x0 + 4; x <= B.x1 - 2; x += 10) for (const z of [-3.2, 3.2]) pts.push([x, z]); return pts; },
+      extras: (ctx) => { const { B } = ctx; havenDeckRails(ctx, [[true, B.z0 + 0.1, B.x0, B.x1], [true, B.z1 - 0.1, B.x0, B.x1]]); havenDeckProps(ctx); },
+      kit: (ctx) => {
+        havenKitRegisterSite(ctx, "sea-road", [], { name: "Sea Road", maxHeight: C0.deckTop + 12 });
+        havenSpawnWagon(ctx, "sea-road", { name: "Mule Train Wagon", x: -40, x0: -44, x1: 44, dir: 1, speed: 4.6, coat: 0, color: 0x8a5a2b });
+        havenSpawnWagon(ctx, "sea-road", { name: "Silk Road Wagon", x: 30, x0: -44, x1: 44, dir: -1, speed: 5.4, coat: 2, cover: 0xc94c4c, color: 0x2fa7a0, skin: 2 });
+        havenSpawnWagon(ctx, "sea-road", { name: "Spice Wagon", x: 0, x0: -44, x1: 44, dir: 1, speed: 4.0, coat: 4, cover: 0x8cc8d8, color: 0xc2683a, skin: 3 });
+      }
+    });
+  }
+  function createHavenWorldExtras(world) {
+    HAVEN_KIT.extras = {};
+    HAVEN_KIT.extras.dustwater = havenGuard("Dustwater", () => buildDeckSite(world, havenDustwaterSite()));
+    HAVEN_KIT.extras.trail = havenGuard("Sea Road", () => buildDeckSite(world, havenTrailSite()));
+  }
+
+  // ---- wildlife (spawned on the first frame, on the terrain itself) ----
+  function havenTerrainPlacement(frame, x, z) {
+    const Rr = CONFIG.planetRadius, n = frame.d0.clone().addScaledVector(frame.ax, x / Rr).addScaledVector(frame.az, z / Rr).normalize();
+    const t = terrainProfile(n.x, n.y, n.z) || {};
+    return { dir: n, land: t.land !== false, elevation: t.elevation || 0, position: n.clone().multiplyScalar(Rr + (t.elevation || 0)) };
+  }
+  function havenSpawnWildlife(species, name, place, extra) {
+    const builders = { yeti: havenBuildYeti, alien: havenBuildAlien, lizard: havenBuildLizard };
+    const g = builders[species](extra || {});
+    g.position.copy(place.position); havenKitOrient(g, place.dir, new THREE.Vector3(place.dir.z, 0.1, -place.dir.x).normalize());
+    planetWorld.add(g);
+    const c = havenRegisterCreature(g, { species, name }, { roam: { dir: place.dir.clone(), radius: (extra && extra.roamRadius) || 60, landOnly: true } });
+    try { WorldService.registerEntity(g, { id: c.id, kind: "creature", name, tags: [species], metadata: { species, rideable: HAVEN_SPECIES[species].rideable }, persistence: "session" }); } catch (_) {}
+    return c;
+  }
+  function havenKitWorldBoot() {
+    const th = Math.PI * 1.5, f9 = { d0: new THREE.Vector3(Math.cos(th), 0, Math.sin(th)), ax: new THREE.Vector3(-Math.sin(th), 0, Math.cos(th)), az: new THREE.Vector3(0, 1, 0) };
+    const tryPlace = (spots) => { for (const [x, z] of spots) { const p = havenTerrainPlacement(f9, x, z); if (p.land) return p; } return null; };
+    const yetis = [["Grumble", [[-95, 40], [-85, 60], [-100, 20]]], ["Frostfang", [[95, 70], [90, 90], [100, 50]]], ["Old Snowbeard", [[-75, 120], [-70, 100], [-90, 130]]]];
+    for (const [name, spots] of yetis) { const p = tryPlace(spots); if (p) havenSpawnWildlife("yeti", name, p, { roamRadius: 70 }); }
+    const aliens = [[-110, 150], [110, 150], [-120, 90], [120, 100], [-60, 175], [70, 178], [0, 190]];
+    aliens.forEach(([x, z], i) => { const p = havenTerrainPlacement(f9, x, z); if (p.land) havenSpawnWildlife("alien", "Snow Alien " + (i + 1), p, { roamRadius: 45, scale: 1.1 + (i % 3) * 0.3, color: [0x6fd8ff, 0x9fa8ff, 0x7dffe0][i % 3] }); });
+    const lp = tryPlace([[135, 45], [140, 70], [120, 30], [150, 60]]);
+    if (lp) { const l = havenSpawnWildlife("lizard", "Burninator", lp, { roamRadius: 110, scale: 3.0 }); l.attackClock = 60; }
+    else havenKitAlert("No land found to spawn the dragon-lizard");
+  }
+
+  // ---- train: smoke + marker (follows the real locomotive) ----
+  function havenKitUpdateWorld(delta, time) {
+    const fr = (typeof havenEquatorialFrontier !== "undefined") ? havenEquatorialFrontier : null;
+    if (!fr || !fr.root) return;
+    if (!HAVEN_KIT.smoke) {
+      const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.9, 6, 5), new THREE.MeshBasicMaterial({ color: 0xdfe6ea, transparent: true, opacity: 0.55 }), 28);
+      mesh.frustumCulled = false; mesh.name = "KR_TRAIN_SMOKE"; scene.add(mesh);
+      HAVEN_KIT.smoke = { mesh, p: Array.from({ length: 28 }, () => ({ pos: new THREE.Vector3(), life: 0 })), next: 0, clock: 0 };
+    }
+    const sm = HAVEN_KIT.smoke, loco = fr.root.getObjectByName("haven-long-haul-locomotive");
+    if (!loco || !loco.visible) return;
+    sm.clock -= delta;
+    if (sm.clock <= 0) {
+      sm.clock = 0.18; const p = sm.p[sm.next++ % sm.p.length]; p.pos.copy(loco.localToWorld(new THREE.Vector3(0, 6.2, 3.2))); p.life = 3.2;
+    }
+    const up = loco.getWorldPosition(new THREE.Vector3()).sub(planetWorld.getWorldPosition(new THREE.Vector3())).normalize();
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    sm.p.forEach((p, i) => { if (p.life > 0) { p.life -= delta; p.pos.addScaledVector(up, 1.6 * delta); } s.setScalar(p.life > 0 ? 0.5 + (3.2 - p.life) * 0.7 : 0.0001); m4.compose(p.pos, q, s); sm.mesh.setMatrixAt(i, m4); });
+    sm.mesh.instanceMatrix.needsUpdate = true;
+  }
+  // <<DECK_TOWN_END>>
+
   // ============================================================
   // HAVEN SETTLEMENT DISTRICT // v0.3.08
   // Seeded architectural language, surface-following props,
@@ -9338,258 +12089,9 @@ const HAVEN_DEM_EMBED = {
       return place(mesh, x, z, y, 0);
     }
 
-    // v0.6.196: Sancho's Armory — complete frontier rebuild (Grok / Kepler-Frontier- track)
-    // Western false-front armory with interior, walkable roof, gun wall, NPCs, porch spawn.
-    const sanchosMats = {
-      adobe: makeMaterial(0xc4a574, { roughness: 0.9 }),
-      wood: makeMaterial(0x6b4a32, { roughness: 0.92 }),
-      darkWood: makeMaterial(0x3d2a1c, { roughness: 0.95 }),
-      metal: makeMaterial(0x6a7358, { metalness: 0.55, roughness: 0.42 }),
-      signRed: makeMaterial(0x8b1e1e, { roughness: 0.65 }),
-      glass: makeMaterial(0x88ccee, { roughness: 0.12, metalness: 0.25, transparent: true, opacity: 0.38 }),
-      floor: makeMaterial(0x5c4030, { roughness: 0.96 }),
-      roof: makeMaterial(0x4a5560, { metalness: 0.45, roughness: 0.48 }),
-      brass: makeMaterial(0xb08d57, { metalness: 0.7, roughness: 0.35 }),
-      neon: makeMaterial(0x7dffd1, { emissive: 0x2affc2, emissiveIntensity: 0.55, roughness: 0.35 }),
-      skin: makeMaterial(0xcfa07a, { roughness: 0.85 }),
-      leather: makeMaterial(0x3a2418, { roughness: 0.9 }),
-      hat: makeMaterial(0x2b2118, { roughness: 0.88 }),
-      vest: makeMaterial(0x4a4a4a, { metalness: 0.4, roughness: 0.55 }),
-      alienA: makeMaterial(0x6ecb8d, { roughness: 0.7 }),
-      alienB: makeMaterial(0xc77dff, { roughness: 0.7 }),
-      hunter: makeMaterial(0x3d4a55, { metalness: 0.35, roughness: 0.5 })
-    };
-    const SX = 8, SZ = -6; // district east/north offsets on the cleared town pad
-    const armoryRoot = new THREE.Group();
-    armoryRoot.name = "KR_SANCHOS_ARMORY";
-    armoryRoot.userData.krSettlementBuilding = true;
+    // v0.6.181: town buildings, streets, fixtures and decor removed.
+    // The site is intentionally empty, ready for the redesign.
 
-    function armoryLocal(mesh, lx, ly, lz) {
-      mesh.position.set(lx, ly, lz);
-      armoryRoot.add(mesh);
-      return mesh;
-    }
-    function armoryBox(w, h, d, mat, lx, ly, lz, solid=true) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      if (solid && h >= 0.5) m.userData.krSolidCollider = true;
-      return armoryLocal(m, lx, ly, lz);
-    }
-
-    // Boardwalk porch
-    const porch = armoryBox(14, 0.28, 3.2, sanchosMats.wood, 0, 0.14, 6.2, true);
-    porch.name = "SANCHOS_PORCH";
-    // Main floor slab (interior walkable)
-    const mainFloor = armoryBox(12.2, 0.3, 10.2, sanchosMats.floor, 0, 0.15, 0, true);
-    mainFloor.name = "SANCHOS_FLOOR";
-    mainFloor.userData.krWalkableSurface = true;
-    // False-front façade (Western)
-    armoryBox(13.5, 8.2, 0.45, sanchosMats.adobe, 0, 4.1, 5.4, true);
-    // Decorative false-front peak
-    armoryBox(4.5, 1.6, 0.4, sanchosMats.signRed, 0, 8.6, 5.45, true);
-    // Side / rear walls (door gap on +Z front)
-    armoryBox(0.4, 5.2, 10.2, sanchosMats.adobe, -6.0, 2.7, 0, true); // left
-    armoryBox(0.4, 5.2, 10.2, sanchosMats.adobe, 6.0, 2.7, 0, true);  // right
-    armoryBox(12.2, 5.2, 0.4, sanchosMats.adobe, 0, 2.7, -5.1, true); // back
-    // Front wall segments with door opening (~1.4m wide)
-    armoryBox(4.6, 5.2, 0.4, sanchosMats.adobe, -3.6, 2.7, 5.1, true);
-    armoryBox(4.6, 5.2, 0.4, sanchosMats.adobe, 3.6, 2.7, 5.1, true);
-    armoryBox(3.2, 1.6, 0.4, sanchosMats.adobe, 0, 4.4, 5.1, true); // lintel over door
-    // Door frame (open aperture — no solid fill)
-    armoryBox(0.18, 3.4, 0.18, sanchosMats.darkWood, -0.75, 1.85, 5.25, true);
-    armoryBox(0.18, 3.4, 0.18, sanchosMats.darkWood, 0.75, 1.85, 5.25, true);
-    // Windows (glass panels with frames)
-    function windowAt(lx, ly, lz) {
-      armoryBox(1.6, 1.3, 0.12, sanchosMats.darkWood, lx, ly, lz, true);
-      const glass = armoryBox(1.3, 1.0, 0.08, sanchosMats.glass, lx, ly, lz + 0.02, false);
-      glass.userData.krSolidCollider = false;
-    }
-    windowAt(-3.2, 3.2, 5.25);
-    windowAt(3.2, 3.2, 5.25);
-    windowAt(-6.05, 3.0, -1.5);
-    windowAt(6.05, 3.0, -1.5);
-    // Interior counter
-    armoryBox(6.5, 1.1, 1.0, sanchosMats.darkWood, 0, 0.7, -1.2, true);
-    // Gun wall (back interior)
-    armoryBox(10.5, 3.2, 0.2, sanchosMats.wood, 0, 2.4, -4.7, true);
-    for (let i = 0; i < 8; i++) {
-      const gx = -4.2 + i * 1.2;
-      armoryBox(0.12, 1.1, 0.12, sanchosMats.metal, gx, 2.6, -4.45, false); // rifle body
-      armoryBox(0.35, 0.12, 0.12, sanchosMats.brass, gx, 3.05, -4.45, false);
-    }
-    // Loft / second story partial floor
-    const loft = armoryBox(12.0, 0.25, 5.5, sanchosMats.floor, 0, 5.35, -1.8, true);
-    loft.name = "SANCHOS_LOFT";
-    loft.userData.krWalkableSurface = true;
-    // Stairs to loft (simple steps)
-    for (let s = 0; s < 6; s++) {
-      armoryBox(1.4, 0.22, 0.55, sanchosMats.wood, 4.6, 0.4 + s * 0.85, 3.2 - s * 0.55, true);
-    }
-    // Roof deck (walkable)
-    const roof = armoryBox(13.0, 0.28, 11.0, sanchosMats.roof, 0, 6.9, 0.2, true);
-    roof.name = "SANCHOS_ROOF";
-    roof.userData.krWalkableSurface = true;
-    // Roof access hatch lip
-    armoryBox(1.2, 0.35, 1.2, sanchosMats.metal, -4.5, 7.15, 3.5, true);
-    // Neon sign strip
-    armoryBox(8.5, 0.35, 0.2, sanchosMats.neon, 0, 7.6, 5.55, false);
-    // Sign board
-    const sign = armoryBox(7.5, 1.2, 0.25, sanchosMats.signRed, 0, 6.5, 5.55, false);
-    sign.name = "SANCHOS_SIGN";
-
-    // --- NPCs (procedural low-poly) ---
-    function makeHumanoid(matBody, matSkin, height=1.75) {
-      const g = new THREE.Group();
-      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.7, 0.32), matBody);
-      torso.position.y = height * 0.55; g.add(torso);
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.38), matSkin);
-      head.position.y = height * 0.95; g.add(head);
-      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.55, 0.2), matBody);
-      legL.position.set(-0.14, height * 0.22, 0); g.add(legL);
-      const legR = legL.clone(); legR.position.x = 0.14; g.add(legR);
-      const armL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), matSkin);
-      armL.position.set(-0.4, height * 0.55, 0); g.add(armL);
-      const armR = armL.clone(); armR.position.x = 0.4; g.add(armR);
-      return g;
-    }
-
-    // Sancho — original frontier armorer (mustache, sombrero, bandolier). Not a licensed character.
-    const sanchoNpc = makeHumanoid(sanchosMats.leather, sanchosMats.skin, 1.7);
-    sanchoNpc.name = "KR_NPC_SANCHO";
-    // Sombrero
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.06, 12), sanchosMats.hat);
-    brim.position.y = 1.72; sanchoNpc.add(brim);
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.28, 10), sanchosMats.hat);
-    crown.position.y = 1.88; sanchoNpc.add(crown);
-    // Big mustache
-    const stache = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.08), sanchosMats.hat);
-    stache.position.set(0, 1.55, 0.2); sanchoNpc.add(stache);
-    // Bandolier / bullet vest
-    const band = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.12, 0.4), sanchosMats.vest);
-    band.position.set(0, 1.05, 0.05); band.rotation.z = 0.35; sanchoNpc.add(band);
-    for (let b = 0; b < 5; b++) {
-      const bullet = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 5), sanchosMats.brass);
-      bullet.rotation.z = Math.PI / 2;
-      bullet.position.set(-0.2 + b * 0.1, 1.05, 0.22);
-      sanchoNpc.add(bullet);
-    }
-    sanchoNpc.position.set(-1.8, 0.3, 0.5);
-    sanchoNpc.userData.krNpc = {
-      id: "sancho",
-      name: "Sancho",
-      role: "Armory proprietor",
-      dialogue: "Welcome to Sancho's. Guns on the wall, credits on the counter. Don't start trouble I have to finish."
-    };
-    armoryRoot.add(sanchoNpc);
-
-    // Space bounty hunters
-    for (let h = 0; h < 2; h++) {
-      const hunter = makeHumanoid(sanchosMats.hunter, sanchosMats.skin, 1.8);
-      hunter.name = "KR_NPC_BOUNTY_HUNTER_" + (h + 1);
-      const helm = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.42), sanchosMats.metal);
-      helm.position.y = 1.85; hunter.add(helm);
-      hunter.position.set(2.2 + h * 1.3, 0.3, 2.0);
-      hunter.userData.krNpc = {
-        id: "bounty-hunter-" + (h + 1),
-        name: h === 0 ? "Vex Cord" : "Rook Nine",
-        role: "Bounty hunter",
-        dialogue: h === 0
-          ? "Looking for a mark. Sancho's iron is the only honest steel left on this rock."
-          : "Credits talk. Warrants walk. You buying or browsing?"
-      };
-      armoryRoot.add(hunter);
-    }
-
-    // Alien companions (adult nightlife staff — stylized, not explicit geometry)
-    const companionSpecs = [
-      { name: "Zyra", mat: sanchosMats.alienA, x: -4.2, z: 1.2, line: "Buy a girl a plasma round and maybe she'll tell you which dock the smugglers use." },
-      { name: "Noxi", mat: sanchosMats.alienB, x: -3.2, z: 2.0, line: "Haven nights run long. Company costs credits. Sancho takes a cut, not a sermon." }
-    ];
-    companionSpecs.forEach((spec, idx) => {
-      const npc = makeHumanoid(spec.mat, spec.mat, 1.65);
-      npc.name = "KR_NPC_COMPANION_" + (idx + 1);
-      // Extra head crest for alien read
-      const crest = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.35, 6), spec.mat);
-      crest.position.y = 1.95; npc.add(crest);
-      npc.position.set(spec.x, 0.3, spec.z);
-      npc.userData.krNpc = {
-        id: "companion-" + (idx + 1),
-        name: spec.name,
-        role: "Armory companion",
-        dialogue: spec.line
-      };
-      armoryRoot.add(npc);
-    });
-
-    // Place whole armory on planetary surface
-    place(armoryRoot, SX, SZ, 0, 0);
-    sanchosArmoryRef = armoryRoot;
-
-    // Register logical building + walkables in One World
-    try {
-      WorldService.registerEntity(armoryRoot, {
-        id: "haven:building:sanchos-armory",
-        kind: "building",
-        name: "Sancho's Armory",
-        tags: ["settlement", "building", "shop", "armory", "frontier"],
-        persistence: "world",
-        metadata: {
-          features: { walls: true, roof: true, floor: true, doors: true, windows: true, interior: true },
-          stories: 2,
-          roofWalkable: true,
-          program: "weapons-shop"
-        }
-      });
-      WorldService.registerEntity(sanchoNpc, {
-        id: "haven:npc:sancho",
-        kind: "npc",
-        name: "Sancho",
-        tags: ["npc", "settlement", "shopkeeper", "actor"],
-        persistence: "world",
-        state: { role: "Armory proprietor" }
-      });
-      if (typeof registerWalkableSurface === "function") {
-        registerWalkableSurface(mainFloor, "haven:support:sanchos-floor");
-        registerWalkableSurface(loft, "haven:support:sanchos-loft");
-        registerWalkableSurface(roof, "haven:support:sanchos-roof");
-        registerWalkableSurface(porch, "haven:support:sanchos-porch");
-      }
-    } catch (err) {
-      console.warn("[Sancho's Armory] registration warning:", err);
-    }
-
-    // Spawn anchor — porch front
-    const sanchosSpawnLocal = new THREE.Vector3(0, 0.4, 7.4);
-    armoryRoot.updateWorldMatrix(true, false);
-    window.__SANCHOS_SPAWN_WORLD__ = armoryRoot.localToWorld(sanchosSpawnLocal.clone());
-    window.__SANCHOS_ARMORY_BUILT__ = true;
-
-    // v0.6.196: inspect spawn — explorer.spawn() often runs before this anchor exists, so
-    // land (or re-land) the player on the porch once the armory is built.
-    function applySanchosInspectSpawn(reason) {
-      try {
-        const anchor = window.__SANCHOS_SPAWN_WORLD__;
-        if (!anchor || typeof placePlayerOnSurface !== "function") return false;
-        if (typeof playerAvatar === "undefined" || !playerAvatar) return false;
-        const face = (sanchosArmoryRef && typeof sanchosArmoryRef.getWorldPosition === "function")
-          ? sanchosArmoryRef.getWorldPosition(new THREE.Vector3())
-          : undefined;
-        placePlayerOnSurface(anchor.clone(), "haven", face);
-        if (typeof console !== "undefined" && console.info) {
-          console.info("[Sancho's Armory] inspect spawn applied", reason || "", {
-            x: anchor.x, y: anchor.y, z: anchor.z
-          });
-        }
-        return true;
-      } catch (err) {
-        console.warn("[Sancho's Armory] inspect spawn failed:", err);
-        return false;
-      }
-    }
-    window.__KR_INSPECT_SPAWN__ = applySanchosInspectSpawn;
-    applySanchosInspectSpawn("immediate");
-    setTimeout(function () { applySanchosInspectSpawn("t0"); }, 0);
-    setTimeout(function () { applySanchosInspectSpawn("t500"); }, 500);
-    setTimeout(function () { applySanchosInspectSpawn("t1500"); }, 1500);
 
     // ------------------------------------------------------------
     // PLANET-SPECIFIC FLORA // v0.3.10
@@ -10601,6 +13103,7 @@ const HAVEN_DEM_EMBED = {
     const lowland = new THREE.Color("#d49b62");
     const mountain = new THREE.Color("#b47b9d");
     const highland = new THREE.Color("#f0d9a0");
+    const snowCap = new THREE.Color("#f4fbff");
 
     for (let i = 0; i < positions.count; i++) {
       let x = positions.getX(i);
@@ -10635,6 +13138,7 @@ const HAVEN_DEM_EMBED = {
       } else {
         color.copy(lowland);
       }
+      if (terrain.land && elevation > 15) color.lerp(snowCap, THREE.MathUtils.smoothstep(elevation, 15, 18.5));
       color.multiplyScalar(0.94 + terrain.detail * 0.075 + random() * 0.035);
       if(terrain.land)ecologyTerrainVertices.push({index:i,regionId:PlanetaryEcologyService.regionIdentity("haven",new THREE.Vector3(x,y,z)),baseColor:color.clone()});
 
@@ -10690,8 +13194,9 @@ const HAVEN_DEM_EMBED = {
     world.add(atmosphere);
 
     createSurfaceSettlements(world);
-    createLandingSite(world);
     createHavenSettlement(world);
+    try { createHavenDeckTown(world); } catch (error) { havenKitAlert("Haven deck town failed to build: " + (error && error.message ? error.message : error)); }
+    havenGuard("world extras", () => createHavenWorldExtras(world));
     createPolarDestinations(world);
     createBiomeVegetation(world);
 
@@ -13325,6 +15830,7 @@ const KineticFieldFlightService = (() => {
   }
   function updateOnFoot(delta) {
     if (!onFoot || !playerAvatar) return;
+    havenKitRiderRestore();
     navReadout.style.display=cameraMode==="first"?"flex":"none";
     navReadout.style.width = "auto";
     navReadout.style.maxWidth = "230px";
@@ -13420,7 +15926,7 @@ const KineticFieldFlightService = (() => {
     }
     const gravityField=queryGravityField(playerAvatar.position);
     const gravity=gravityField?gravityField.magnitude:BODY_PHYSICS[activeSurfaceBody].gravity;
-    const moveDistance = walk * WORLD_SCALE.walkSpeed * delta;
+    const moveDistance = walk * WORLD_SCALE.walkSpeed * havenKitRideSpeedNow() * delta;
     if (playerGrounded && keys.space) {
       clearPlayerSupportFrame();
       playerVerticalSpeed = PLAYER_JUMP_SPEED;playerAirHeight = Math.max(0, playerAvatar.position.clone().sub(terrainReference.position).dot(playerUp));playerGrounded = false;keys.space = false;setStatus("JUMP // GRAVITY " + gravity.toFixed(2) + " M/S²");
@@ -13513,12 +16019,12 @@ const KineticFieldFlightService = (() => {
 
     cameraYaw-=lookInputX*1.75*delta;
     cameraPitch=THREE.MathUtils.clamp(cameraPitch-lookInputY*1.15*delta,-0.12,0.88);
-    playerCameraTarget.copy(playerAvatar.position).addScaledVector(playerUp,1.0);
+    playerCameraTarget.copy(playerAvatar.position).addScaledVector(playerUp,1.0+havenKitRideHeight());
     camera.up.copy(playerUp);
     if(cameraMode==="first"){
       const viewForward=playerHeading.clone().applyAxisAngle(playerUp,cameraYaw);
       viewForward.addScaledVector(playerUp,Math.tan(cameraPitch)*0.45).normalize();
-      const head=playerAvatar.position.clone().addScaledVector(playerUp,1.84);
+      const head=playerAvatar.position.clone().addScaledVector(playerUp,1.84+havenKitRideHeight());
       camera.position.copy(head);
       camera.lookAt(head.clone().addScaledVector(viewForward,12));
     }else{
@@ -13538,7 +16044,8 @@ const KineticFieldFlightService = (() => {
     const bodyLabel=activeSurfaceBody==="moon"?"LUNA":"HAVEN";
     if (footPhase) footPhase.textContent = "MODE: ON FOOT // "+bodyLabel;
     if (footLocation) footLocation.textContent = "LOCATION: "+(stationInteriorMode&&stationWalkRoot===solarHabitatStation?"SOLAR COMMONS DOCK":bodyLabel+" SURFACE");
-    if (footSpeed) footSpeed.textContent = "MOVEMENT: " + (explorerEquipment.thrusting?"JETPACK THRUST":(walk ? "WALKING" : (playerGrounded?"STANDING":"AIRBORNE")));
+    if (footSpeed) footSpeed.textContent = "MOVEMENT: " + (explorerEquipment.thrusting?"JETPACK THRUST":(walk ? (HAVEN_KIT.riding?(HAVEN_KIT.galloping?"GALLOPING":"TROTTING"):"WALKING") : (playerGrounded?(HAVEN_KIT.riding?"MOUNTED":"STANDING"):"AIRBORNE")));
+    havenKitRiderLift();
   }
 
   function updateLanding(delta) {
@@ -14182,6 +16689,7 @@ const KineticFieldFlightService = (() => {
     const NAVIGATION_CHANNEL_WIDTH = 18.0;
     const BRIDGE_CLEARANCE = 5.8;
     const BRIDGE_DECK_WIDTH = 26.0;
+    const railGrade = deps && deps.useLegacyGrade ? null : havenBuildRailGrade(terrainProfile, R, BRIDGE_CLEARANCE);
     const dancers = [];
     const disposables = [];
     const SEGMENTS = 720;
@@ -14295,9 +16803,13 @@ const KineticFieldFlightService = (() => {
       const dir = new THREE.Vector3(Math.cos(theta) * c, Math.sin(latitude), Math.sin(theta) * c);
       const sample = terrainProfile(dir.x, dir.y, dir.z) || {};
       const elevation = Number(sample.elevation) || 0;
-      const railElevation = sample.land === false ? Math.max(elevation, 0) + BRIDGE_CLEARANCE : elevation;
+      // v0.6.195: graded, continuous rail height for anything within the belt; raw terrain elsewhere.
+      const railElevation = Math.abs(latitude) * R <= 30 && railGrade ? railGrade.at(theta) : (sample.land === false ? Math.max(elevation, 0) + BRIDGE_CLEARANCE : elevation);
       return { dir, point: dir.clone().multiplyScalar(R + railElevation + lift), elevation, railElevation, sample };
     }
+
+    // Water, or land the graded track passes high above: carried on a deck module with piers.
+    function isElevatedTrack(s) { return s.sample.land === false || (s.railElevation - s.elevation) > HAVEN_RAIL_GRADE.viaductMinHeight; }
 
     function frameAt(theta, lift = 0.55) {
       const s = railwaySurface(theta, 0, lift);
@@ -14379,23 +16891,25 @@ const KineticFieldFlightService = (() => {
         for (let i = 0; i <= sampleCount; i++) {
           const theta = (i / sampleCount) * TAU;
           const sample = railwaySurface(theta, lat, 0.68);
-          if (sample.sample.land === false) flushRun();
+          if (isElevatedTrack(sample)) flushRun();
           else run.push(sample.point);
         }
         flushRun();
       }
 
       const tieGeometry = new THREE.BoxGeometry(7.2, 0.28, 0.72);
-      for (let i = 0; i < 180; i++) {
-        const theta = (i / 180) * TAU;
-        const sample = railwaySurface(theta, 0, 0.49);
-        if (sample.sample.land === false) continue;
+      const tieMatrices = [];
+      const tieCount = Math.round(TAU * R / 1.6);
+      for (let i = 0; i < tieCount; i++) {
+        const theta = (i / tieCount) * TAU;
+        if (isElevatedTrack(railwaySurface(theta, 0, 0.49))) continue;
         const f = frameAt(theta, 0.49);
-        const tie = new THREE.Mesh(tieGeometry, materials.wood);
-        tie.position.copy(f.position);
-        tie.quaternion.copy(f.quaternion);
-        root.add(tie);
+        tieMatrices.push(new THREE.Matrix4().compose(f.position, f.quaternion, new THREE.Vector3(1, 1, 1)));
       }
+      const ties = new THREE.InstancedMesh(tieGeometry, materials.wood, tieMatrices.length);
+      tieMatrices.forEach((m4, k) => ties.setMatrixAt(k, m4));
+      ties.instanceMatrix.needsUpdate = true; ties.frustumCulled = false; ties.name = "KR_HAVEN_LAND_TIES";
+      root.add(ties);
       disposables.push(tieGeometry);
     }
 
@@ -14408,13 +16922,14 @@ const KineticFieldFlightService = (() => {
       for (let i = 0; i < count; i++) {
         const theta = (i * step) / R;
         const samplePoint = railwaySurface(theta, 0, 0);
-        if (samplePoint.sample.land !== false) continue;
+        const viaduct = samplePoint.sample.land !== false;
+        if (viaduct && !isElevatedTrack(samplePoint)) continue;
         const frame = frameAt(theta, 0.13);
         const deck = new THREE.Group();
         deck.name = "KR_HAVEN_WATER_RAIL_BRIDGE_SPAN_" + i;
         deck.position.copy(frame.position);
         deck.quaternion.copy(frame.quaternion);
-        const bridgeKind = i % 5 === 0 ? "drawbridge" : (i % 5 === 2 ? "bascule" : "fixed");
+        const bridgeKind = viaduct ? "fixed" : (i % 5 === 0 ? "drawbridge" : (i % 5 === 2 ? "bascule" : "fixed"));
         const supports = new THREE.Group();
         supports.name = "KR_HAVEN_WATER_BRIDGE_SUPPORTS_" + i;
         supports.position.copy(frame.position);
@@ -14444,7 +16959,7 @@ const KineticFieldFlightService = (() => {
         // Piers are siblings of the moving deck and remain fixed when it opens.
         if (i % 4 === 0 && bridgeKind === "fixed") {
           const seabed = Number(samplePoint.sample.elevation) || -3;
-          const deckUnderside = BRIDGE_CLEARANCE - 0.23;
+          const deckUnderside = samplePoint.railElevation - 0.23;
           const pierHeight = Math.max(1.0, deckUnderside - seabed);
           for (const side of [-1, 1]) {
             mesh(supports, new THREE.CylinderGeometry(0.72, 1.05, pierHeight, 10), materials.iron,
@@ -14452,7 +16967,7 @@ const KineticFieldFlightService = (() => {
           }
         }
         register(deck, "haven-water-rail-bridge-" + i, "railway-bridge", {
-          crossing: "ocean", clearanceUnits: BRIDGE_CLEARANCE, deckWidthUnits: BRIDGE_DECK_WIDTH,
+          crossing: viaduct ? "land-viaduct" : "ocean", clearanceUnits: BRIDGE_CLEARANCE, railHeightUnits: Number(samplePoint.railElevation.toFixed(2)), deckWidthUnits: BRIDGE_DECK_WIDTH,
           navigation: "small-craft-and-pedestrian-underpass", railDatumUnits: 0.68
         }, { operational: true, spanIndex: i });
         let hinge = null;
@@ -14902,6 +17417,30 @@ const KineticFieldFlightService = (() => {
       ["LAST CHANCE", "freight terminal", 0x77624d]
     ];
 
+    // Station 0 platform: conformal to the planet so it meets the Haven deck town with no step.
+    // Same gnomonic projection and shell radius as the deck (platform top = station origin + 0.42 m).
+    function buildConformalPlatform(station, f) {
+      const shell = f.position.length() + 0.42;
+      const east = f.forward.clone().negate(), north = f.right.clone();
+      const inv = station.quaternion.clone().invert();
+      const cell = 2, a0 = -23, a1 = 23, l0 = 4, l1 = 22, pos = [];
+      const P = (a, l) => f.up.clone().addScaledVector(east, a / R).addScaledVector(north, l / R).normalize().multiplyScalar(shell).sub(station.position).applyQuaternion(inv);
+      const put = p => pos.push(p.x, p.y, p.z);
+      for (let a = a0; a < a1; a += cell) for (let l = l0; l < l1; l += cell) {
+        const p00 = P(a, l), p10 = P(a + cell, l), p11 = P(a + cell, l + cell), p01 = P(a, l + cell);
+        put(p00); put(p01); put(p11); put(p00); put(p11); put(p10);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      geometry.computeVertexNormals();
+      const material = materials.ballast.clone();
+      material.side = THREE.DoubleSide;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = "KR_STATION_PLATFORM_0";
+      station.add(mesh);
+      return mesh;
+    }
+
     function buildStations() {
       stationTypes.forEach((spec, index) => {
         const theta = (index / stationTypes.length) * TAU;
@@ -14910,12 +17449,14 @@ const KineticFieldFlightService = (() => {
         station.position.copy(f.position);
         station.quaternion.copy(f.quaternion);
         root.add(station);
-        const platform = box(station, 18, 0.48, 46, materials.ballast, -13, 0.18, 0);
+        let stationDeck = null;
+        if (index !== 0 && typeof deps.buildStationDeck === "function") { try { stationDeck = deps.buildStationDeck(root, { index, theta, name: spec[0], type: spec[1], deckTop: f.position.length() + 0.42 - R }); } catch (error) { havenKitAlert("Station deck " + index + " (" + spec[0] + ") failed: " + (error && error.message ? error.message : error)); stationDeck = null; } }
+        const platform = index === 0 ? buildConformalPlatform(station, f) : (stationDeck ? stationDeck.deck : box(station, 18, 0.48, 46, materials.ballast, -13, 0.18, 0));
         platform.receiveShadow = true;
         addWalkableSurface(platform, "haven-station-platform-" + index);
         box(station, 2.8, 0.3, 44, materials.rail, -2.4, 0.34, 0);
         // Station 0 sits on the town site: keep its platform for train stops only.
-        if (index !== 0) {
+        if (index !== 0 && !stationDeck) {
           addStationBuilding(station, -20, -8, 12, 6, 10, spec[2], spec[0] + " DEPOT");
           addStationBuilding(station, -32, 10, 9, 4.8, 8, 0x674a38, spec[1].toUpperCase());
           box(station, 0.35, 7, 0.35, materials.iron, -11, 3.6, -18);
@@ -14927,7 +17468,7 @@ const KineticFieldFlightService = (() => {
             const role = "independent adult entertainer";
             const npc = makePerson(station, "haven-station-" + index + "-lot-lizard-" + (resident + 1),
               20 + index * 2 + resident, false, role);
-            npc.position.set(-17 + resident * 3.8, 0.7, 17 + resident * 2.4);
+            npc.position.set((stationDeck ? 12 : -17) + resident * 3.8, 0.7, 17 + resident * 2.4);
           }
         }
         register(station, "haven-station-" + index, "railway-station", {
@@ -15252,6 +17793,27 @@ const KineticFieldFlightService = (() => {
       security.userData.krTrainInterior = true;
       security.userData.walkBounds = { minX: -2.8, maxX: 2.8, minZ: -8, maxZ: 8, floorY: securityFloor.position.y + securityFloor.geometry.parameters.height * 0.5 + 0.015 };
       trainCars.push({ id: "haven-long-haul-security-car", group: security, kind: "security", floor: securityFloor, offset: 0 });
+      const caboose = new THREE.Group();
+      box(caboose, 7.2, 3.4, 18, materials.red, 0, 2.2, 0);
+      const cabooseFloor = box(caboose, 6.8, 0.22, 17.5, materials.wood, 0, 0.85, 0);
+      addWalkableSurface(cabooseFloor, "haven-long-haul-caboose-interior-floor");
+      addTrainAccessSteps(caboose, "haven-long-haul-caboose");
+      const cabooseRoof = box(caboose, 7.2, 0.24, 18, materials.black, 0, 3.94, 0);
+      addWalkableSurface(cabooseRoof, "haven-long-haul-caboose-roof");
+      addTrainRoofAccess(caboose, "haven-long-haul-caboose", 4.06, 18);
+      box(caboose, 3.2, 1.7, 3.6, materials.red, 0, 4.95, 1.2);
+      box(caboose, 3.3, 0.18, 3.7, materials.black, 0, 5.88, 1.2);
+      for (const side of [-1, 1]) box(caboose, 0.06, 0.8, 2.6, materials.window, side * 1.62, 5.0, 1.2);
+      box(caboose, 7.0, 0.2, 2.0, materials.iron, 0, 0.9, -9.9);
+      for (const side of [-1, 1]) { box(caboose, 0.1, 1.1, 2.0, materials.iron, side * 3.4, 1.5, -9.9); box(caboose, 0.4, 0.4, 0.3, materials.gold, side * 2.9, 2.7, -10.8); }
+      box(caboose, 7.0, 0.1, 0.1, materials.iron, 0, 2.05, -10.8);
+      box(caboose, 1.0, 1.3, 1.0, materials.iron, -2.0, 1.6, -5.5);
+      for (let bunk = 0; bunk < 2; bunk++) box(caboose, 1.3, 0.3, 3.0, materials.cream, 2.1, 1.3 + bunk * 1.0, 5.5);
+      addCarWheels(caboose, 18, 0.82);
+      register(caboose, "haven-long-haul-caboose", "train-carriage", { carriageType: "caboose" }, { crewBunks: 4 });
+      caboose.userData.krTrainInterior = true;
+      caboose.userData.walkBounds = { minX: -2.8, maxX: 2.8, minZ: -8, maxZ: 8, floorY: cabooseFloor.position.y + cabooseFloor.geometry.parameters.height * 0.5 + 0.015 };
+      trainCars.push({ id: "haven-long-haul-caboose", group: caboose, kind: "caboose", floor: cabooseFloor, offset: 0 });
       trainCars.forEach((car, index) => {
         car.offset = index === 0 ? 0 : 18 + (index - 1) * 20;
         // Registration publishes identity but does not insert an Object3D into
@@ -15617,9 +18179,10 @@ const KineticFieldFlightService = (() => {
       planetWorld = createPlanet();
       // The frontier is part of this single-file build; it uses the existing
       // Three.js scene, Haven terrain profile, planet transform and world registry.
-      havenEquatorialFrontier = installHavenEquatorialFrontier({
+      havenEquatorialFrontier = havenInstallFrontierSafely(installHavenEquatorialFrontier, {
         THREE, scene, planetWorld, terrainProfile, WorldService,
         planetRadius: CONFIG.planetRadius,
+        buildStationDeck: createHavenStationDeck,
         registerWalkableSurface,
         getPlayerPosition: () => playerAvatar ? playerAvatar.getWorldPosition(new THREE.Vector3()) : null,
         isPlayerOnFoot: () => !!onFoot && !(stationInteriorMode && stationWalkRoot && stationWalkRoot.userData && stationWalkRoot.userData.krTrainInterior),
@@ -16816,6 +19379,8 @@ const ControllableRegistryService = (() => {
     resetToOnFootState();
     stationInteriorMode = false; stationWalkRoot = null; activeSurfaceBody = body === "moon" ? "moon" : "haven";
     const surface = sampleSurface(worldPosition);
+    const deckSurface = body === "moon" ? null : havenDeckSurfaceAt(worldPosition);
+    if (deckSurface) { surface.position = deckSurface.position; surface.up = deckSurface.up; }
     playerAvatar.position.copy(surface.position); playerUp.copy(surface.up);
     let heading = faceWorld ? faceWorld.clone().sub(surface.position) : playerHeading.clone();
     heading.addScaledVector(playerUp, -heading.dot(playerUp));
@@ -17025,29 +19590,7 @@ const ControllableRegistryService = (() => {
   }
 
   const benisBody = () => (lastStopDinerRef && lastStopDinerRef.userData.dockScene && lastStopDinerRef.userData.dockScene.userData.benis) || null;
-  registerCharacter({
-    id: "explorer", name: "Explorer", role: "Explorer",
-    description: "The default traveller. Anyone can play this one.",
-    spawn() {
-      const anchor = window.__SANCHOS_SPAWN_WORLD__;
-      if (anchor) {
-        placePlayerOnSurface(anchor.clone(), "haven", sanchosArmoryRef && sanchosArmoryRef.getWorldPosition(new THREE.Vector3()));
-      } else if (planetWorld && havenUp) {
-        placePlayerOnSurface(planetWorld.localToWorld(havenUp.clone().multiplyScalar(CONFIG.planetRadius + terrainProfile(havenUp.x, havenUp.y, havenUp.z).elevation)), "haven");
-        // Armory may still be building — re-apply inspect spawn when anchor appears.
-        let tries = 0;
-        const waitForSanchos = setInterval(function () {
-          tries += 1;
-          if (window.__SANCHOS_SPAWN_WORLD__ && typeof window.__KR_INSPECT_SPAWN__ === "function") {
-            window.__KR_INSPECT_SPAWN__("explorer-spawn-retry");
-            clearInterval(waitForSanchos);
-          } else if (tries > 40) {
-            clearInterval(waitForSanchos);
-          }
-        }, 100);
-      }
-    }
-  });
+  registerCharacter({ id: "explorer", name: "Explorer", role: "Explorer", description: "The default traveller. Anyone can play this one." });
   registerCharacter({
     id: "benis", name: "Benis", role: "Sheriff",
     description: "Frog-like humanoid sheriff of The Last Stop. Patrols the jail until someone plays him.",
@@ -17063,17 +19606,13 @@ const ControllableRegistryService = (() => {
     id: "moonman", name: "Moon Man", role: "Proprietor, Moon Man's Rx",
     description: "Runs the apothecary and exploration-gear shop on Haven.",
     getBody: () => null,
-    spawn() { if (planetWorld && havenUp) placePlayerOnSurface(planetWorld.localToWorld(havenUp.clone().multiplyScalar(CONFIG.planetRadius + terrainProfile(havenUp.x, havenUp.y, havenUp.z).elevation)), "haven"); }
+    spawn() { if (planetWorld && havenUp) placePlayerOnSurface(planetWorld.localToWorld(havenDeckSpawnLocal()), "haven"); }
   });
   registerCharacter({
     id: "sancho", name: "Sancho", role: "Proprietor, Sancho's Armory",
-    description: "Gruff frontier armorer with a wide hat, iron mustache, and a bandolier of bad ideas. Runs Sancho's Armory.",
-    getBody: () => sanchosArmoryRef && sanchosArmoryRef.getObjectByName("KR_NPC_SANCHO"),
-    spawn() {
-      const anchor = window.__SANCHOS_SPAWN_WORLD__;
-      if (anchor) placePlayerOnSurface(anchor.clone(), "haven", sanchosArmoryRef && sanchosArmoryRef.getWorldPosition(new THREE.Vector3()));
-      else if (planetWorld && havenUp) placePlayerOnSurface(planetWorld.localToWorld(havenUp.clone().multiplyScalar(CONFIG.planetRadius + terrainProfile(havenUp.x, havenUp.y, havenUp.z).elevation)), "haven");
-    }
+    description: "Sells frontier sidearms and practical hardware on Haven.",
+    getBody: () => null,
+    spawn() { if (planetWorld && havenUp) placePlayerOnSurface(planetWorld.localToWorld(havenDeckSpawnLocal()), "haven"); }
   });
 
   // ------------------------------------------------------------
@@ -19053,7 +21592,19 @@ const GuidedCaptureService = (() => {
       schema: WORLD_SCHEMA_VERSION,
       get revision() { return worldRevision; },
       get size() { return worldEntities.size; },
-      register: registerWorldEntity, registerPhysical: registerPhysicalWorldEntity, get: getWorldEntity, list: listWorldEntities,
+      register: registerWorldEntity, registerPhysical: registerPhysicalWorldEntity, get: getWorldEntity, remove: removeWorldEntity, list: listWorldEntities,
+      identity: Object.freeze({ create: createBrowserWorldFeatureIdentityAdapter }),
+      coordinates: Object.freeze({
+        createSurveyOriginStore: createBrowserSurveyOriginStore,
+        createAdapter: createBrowserWorldCoordinateAdapter,
+        createIdentityAdapter(options = {}) {
+          const originStore = options.surveyOriginStore || createBrowserSurveyOriginStore({
+            storage: options.storage || window.localStorage,
+            storageKey: options.originStorageKey || "kepler-reach-survey-origins-v1"
+          });
+          return createBrowserWorldFeatureIdentityAdapter({ ...options, surveyOriginStore: originStore });
+        }
+      }),
       query: queryWorldEntities,
       colliders(options={}) { return WorldService.queryEntities({...options,tag:"collision"}); },
       supports(options={}) { return WorldService.queryEntities({...options,tag:"walkable"}); },
@@ -19185,6 +21736,7 @@ const GuidedCaptureService = (() => {
         refreshSupportFrame: refreshSupportFrame,
         describe() { return {mode:"shared actor movement, physical observation and moving-support attachment",inputs:["actor or position","from","to","up","forward","radius","height","lookAhead","includeSupport","support","exclude","support Object3D","captured support frame","orientation up/forward"],outputs:["gravity vector","terrain/support contact","solid collision and sliding","world-boundary crossing","nearby physical entities","moving-platform position and rotation carry"],note:"Built-in and external controllers share swept-capsule collision and can attach arbitrary actors to moving supports; support deltas preserve world transforms through nested parent hierarchies."}; }
       },
+      acceptanceCheck: runWorldTransformAcceptance,
       setState: setWorldEntityState, setTransform: setWorldEntityTransform,
       refresh: refreshWorldEntities, remove: removeWorldEntity, snapshot: worldSnapshot
     },
@@ -19375,6 +21927,7 @@ const GuidedCaptureService = (() => {
       schema: HavenCoordinateModel.schema,
       convention: HavenCoordinateModel.convention,
       model: HavenCoordinateModel,
+      tangentFrame(direction) { const frame=ActorSupportQueryService.tangentFrame(direction); return { east:frame.east.toArray(), north:frame.north.toArray(), up:frame.up.toArray() }; },
       at(options={}) { return getGeographicPositionAt(options.body, options.position); },
       current() { const frame=getControlFrame(); return frame ? getCurrentGeographicPosition(frame) : {ready:false,reason:"PLAYER_FRAME_UNAVAILABLE"}; },
       describe() { return {schema:HavenCoordinateModel.schema,units:"metres and degrees",latitude:"geocentric, -90 to +90",longitude:"east-positive, -180 inclusive to +180 exclusive",altitude:"metres above deterministic terrain surface",bodyLocalAxes:{north:"+Y",primeMeridian:"+X",east:"+Z"}}; }
